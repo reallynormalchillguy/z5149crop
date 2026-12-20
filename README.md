@@ -4,6 +4,18 @@ An experimental extension of the [WonderLantern Z5](https://github.com/WonderLan
 
 > **Experimental. Use at your own risk.** This runs unofficial code on your camera. It only changes memory while the camera is on (nothing is written to the camera's firmware), and in all testing the worst outcome was a frozen camera, fixed by removing the battery. Still, there is no warranty of any kind. This project is not affiliated with Nikon or with the WonderLantern authors.
 
+## Tested on a real Nikon Z5
+
+**Every version of this module was tested on the author's own Nikon Z5**, over dozens of test builds and recording sessions, before this release:
+
+- many 4K 24p recordings in DX: daylight and indoor light, ISO 100 to 6400, lens-cap tests to measure the processing, several lenses including an AF Nikkor 20mm f/2.8D on the FTZ adapter;
+- the field of view measured against the stock Full HD DX mode (1.49× confirmed);
+- the camera's own logs checked after every test, to confirm what the module did inside the camera;
+- the automatic DX switch-on tested from a 4K 24p power-on, and the manual ways in (resolution change, photo/video selector);
+- returning to Full HD, 4K 30p and photo mode, which stay stock.
+
+All this testing was done on **one camera**: the author's. It should behave the same on other Z5 bodies running the same WonderLantern firmware, but that has not been verified yet. If you try it, please open an issue with your results.
+
 ## What you get
 
 | | Stock 4K 24p | Z5 4K DX |
@@ -47,7 +59,7 @@ Notes:
 
 - **24p only.** At 30p the larger readout does not fit in the frame time, which is also why Nikon uses a tighter crop for 4K 30p.
 - **A faint residual band at the very bottom (and right edge) of the frame.** Some stage of the camera's image processing stays configured for the stock 4K crop (3744 × 2106), and the area outside it gets slightly different processing. In normal light and at low or medium ISO it is not visible (no measurable step at ISO 800 in testing). In dark scenes at high ISO a slight purple tint or faint lines can show in the bottom ~7 % of the frame. Turning off **diffraction compensation** reduces it. Many attempts to find the remaining stage are documented in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
-- Tested on one camera only.
+- Tested on one camera only (the author's Z5); see [Tested on a real Nikon Z5](#tested-on-a-real-nikon-z5).
 
 ## How it works (short version)
 
