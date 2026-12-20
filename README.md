@@ -48,17 +48,29 @@ To uninstall, put back the original WonderLantern `Z5APP.BIN`.
 
 1. Select **4K UHD 24p** (Frame size/frame rate) and power the camera on.
 2. Wait until the live view blinks once and the **DX** icon appears (about 3–4 s after power-on).
-3. Record.
+3. Record. Lens corrections should be off: see [Recommended camera settings](#recommended-camera-settings).
 
 Notes:
 - A clip started **before** the DX icon appears is recorded at the stock 1.7× crop.
 - Switching to another frame size and back to 4K 24p, or moving the photo/video selector to photo and back, also turns DX on.
 - The **live view** (not the recording) may show a thin strip of random colours on the right edge before you press record. It does not appear in the recorded file.
 
+## Recommended camera settings
+
+All testing was done with these lens corrections **turned off** in the video shooting menu. Use the same settings:
+
+| Setting | Recommended | Why |
+|---|---|---|
+| **Diffraction compensation** | **Off** | Measured: it makes the residual band at the bottom of the frame about 35 % stronger. |
+| **Vignette control** | **Off** | Off in all testing. Its behaviour with the DX crop has not been tested. |
+| **Auto distortion control** | **Off** | Off in all testing. Its behaviour with the DX crop has not been tested. |
+
+These corrections are tuned by Nikon for the stock 4K crop. With the wider DX crop they may not line up with the picture. If you try them on, check your footage first.
+
 ## Known limitations
 
 - **24p only.** At 30p the larger readout does not fit in the frame time, which is also why Nikon uses a tighter crop for 4K 30p.
-- **A faint residual band at the very bottom (and right edge) of the frame.** Some stage of the camera's image processing stays configured for the stock 4K crop (3744 × 2106), and the area outside it gets slightly different processing. In normal light and at low or medium ISO it is not visible (no measurable step at ISO 800 in testing). In dark scenes at high ISO a slight purple tint or faint lines can show in the bottom ~7 % of the frame. Turning off **diffraction compensation** reduces it. Many attempts to find the remaining stage are documented in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+- **A faint residual band at the very bottom (and right edge) of the frame.** Some stage of the camera's image processing stays configured for the stock 4K crop (3744 × 2106), and the area outside it gets slightly different processing. In normal light and at low or medium ISO it is not visible (no measurable step at ISO 800 in testing). In dark scenes at high ISO a slight purple tint or faint lines can show in the bottom ~7 % of the frame. Turning off **diffraction compensation** reduces it (see [Recommended camera settings](#recommended-camera-settings)). Many attempts to find the remaining stage are documented in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 - Tested on one camera only (the author's Z5); see [Tested on a real Nikon Z5](#tested-on-a-real-nikon-z5).
 
 ## How it works (short version)
