@@ -4,6 +4,9 @@ An experimental extension of the [WonderLantern Z5](https://github.com/WonderLan
 
 > **Experimental. Use at your own risk.** This runs unofficial code on your camera. It only changes memory while the camera is on (nothing is written to the camera's firmware), and in all testing the worst outcome was a frozen camera, fixed by removing the battery. Still, there is no warranty of any kind. This project is not affiliated with Nikon or with the WonderLantern authors.
 
+> [!IMPORTANT]
+> **Turn off the lens corrections before recording.** In the video shooting menu, set **Diffraction compensation**, **Vignette control** and **Auto distortion control** to **OFF**. Every test was done this way. With them on, the residual band gets stronger and the corrections may not line up with the wider DX crop. Details: [Recommended camera settings](#recommended-camera-settings).
+
 ## Tested on a real Nikon Z5
 
 **Every version of this module was tested on the author's own Nikon Z5**, over dozens of test builds and recording sessions, before this release:
@@ -41,6 +44,7 @@ All this testing was done on **one camera**: the author's. It should behave the 
 2. Check the file: it must be **280,972 bytes**, and its SHA-256 must match `bin/SHA256SUMS` (`e6e948ca102286beb564ddbf21855878c8480741069d09b7aceda4a1fa23aaeb`).
 3. Copy it to the **root of the SD card**, replacing the existing `Z5APP.BIN` (keep a copy of the original if you want to go back).
 4. Put the card in the camera and power it on.
+5. **In the video shooting menu, turn OFF Diffraction compensation, Vignette control and Auto distortion control** (see [Recommended camera settings](#recommended-camera-settings)).
 
 To uninstall, put back the original WonderLantern `Z5APP.BIN`.
 
@@ -57,7 +61,7 @@ Notes:
 
 ## Recommended camera settings
 
-All testing was done with these lens corrections **turned off** in the video shooting menu. Use the same settings:
+**Required for the results shown here.** All testing was done with these lens corrections **turned off** in the video shooting menu. Use the same settings:
 
 | Setting | Recommended | Why |
 |---|---|---|
