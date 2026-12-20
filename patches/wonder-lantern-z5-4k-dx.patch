@@ -1,0 +1,2324 @@
+diff --git a/src/card_module/burst_speed.inc b/src/card_module/burst_speed.inc
+index ceb78e8..5516ef1 100644
+--- a/src/card_module/burst_speed.inc
++++ b/src/card_module/burst_speed.inc
+@@ -783,6 +783,9 @@ IMG_FN static void burst_task(u32 unused)
+         if (c) b5_step(c);                     /* B5 readout: RAM image after a saved record */
+ #endif
+ #endif
++#ifdef DX4K_EXP
++        if (c) dx4k_watch(c);                  /* v5: automatic DIAG saves after a DX recording start */
++#endif
+ #ifdef B21_PROBE
+         if (c) b21_step(c);                    /* B21 readout: hardware probe, one step per tick */
+ #endif
+diff --git a/src/card_module/diag140.inc b/src/card_module/diag140.inc
+index b81e261..1304730 100644
+--- a/src/card_module/diag140.inc
++++ b/src/card_module/diag140.inc
+@@ -73,6 +73,9 @@ IMG_FN static u32 dg140_store(char *path, u32 *w)
+     return ok;
+ }
+ 
++#ifdef DX_PROBE
++IMG_FN static u32 dxp_store(cm_t *c, char *path);
++#endif
+ IMG_FN static void diag_save(cm_t *c)
+ {
+     c->dg_ix = 0xFEu; c->dg_res = 4u;
+@@ -111,6 +114,9 @@ IMG_FN static void diag_save(cm_t *c)
+         if (dg140_store(c->dg_path, w)) {
+             c->dg_ix = folder == 2u ? 0x80u : slot;
+             c->dg_res = 0u; c->dg_writes++;
++#ifdef DX_PROBE
++            dxp_store(c, c->dg_path);
++#endif
+         }
+         return;
+     }
+diff --git a/src/card_module/main.c b/src/card_module/main.c
+index 2b69093..5fabc1f 100644
+--- a/src/card_module/main.c
++++ b/src/card_module/main.c
+@@ -80,6 +80,15 @@ typedef struct {
+     u32 pxs_worker_fn;              /* X34: heap address of pxs_worker_entry (own CPU1 task) */
+ #endif
+     u32 clip_old, clip_old_t;       /* C116 (audit N22): replaced shutter-sound buffer, freed 3 s later */
++#ifdef DX_PROBE
++    u32 dxp_mem;                    /* DX_PROBE: dxp_t (dxprobe.inc), appended after every fixed offset */
++#endif
++#ifdef DX4K_EXP
++    u32 dx4k_mem;                   /* DX4K_EXP: dx4k_t (dxprobe.inc) */
++#endif
++#ifdef DX4K_REGSNAP
++    u32 rs_buf, rs_m8, rs_t, rs_act; /* RWS12: image-register snapshot 2 s after the first mode-8 call */
++#endif
+ } bt_t;
+ #define BTP(c)        ((bt_t *)(c)->burst_viewall_off)
+ #ifdef LIVE_PHOTO
+@@ -1766,12 +1775,18 @@ IMG_FN static void bulb_arm(cm_t *c);          /* A12, burst_speed.inc */
+ #ifdef B5_RAMDUMP
+ IMG_FN static void b5_request(cm_t *c);        /* B5 readout, b5_ramdump.inc */
+ #endif
++#ifdef RWS_PROBE
++IMG_FN static void rws_dump(cm_t *c);                 /* RWS1 readout, rws_probe.inc */
++#endif
+ IMG_FN static u32 save_ok(u32 a0, u32 a1, u32 a2, u32 a3)
+ {
+     cm_t *c = cm_get();
+     (void)a0; (void)a1; (void)a2; (void)a3;
+     if (!c) return 0;
+     diag_save(c);
++#ifdef RWS_PROBE
++    if (c->dg_res == 0u) rws_dump(c);          /* RWS1: probe data into the same DIAG file, after the record */
++#endif
+ #ifdef B5_RAMDUMP
+     if (c->dg_res == 0u) b5_request(c);       /* B5: the module task writes the RAM image next */
+ #endif
+@@ -2042,6 +2057,12 @@ IMG_FN static void hub_labels(cm_t *c)
+ #include "livephoto.inc"    /* S1: Smartphone-style Live Photo */
+ #endif
+ #include "diag140.inc"
++#ifdef RWS_PROBE
++#include "rws_probe.inc"     /* RWS1 readout: sensor row window search, after each saved record */
++#endif
++#ifdef DX_PROBE
++#include "dxprobe.inc"      /* read-only recorder for the C125 4K hooks */
++#endif
+ #include "burst_speed.inc"  /* image code: must stay before Z5_IMAGE_END */
+ #ifdef IMENU_EXT
+ #include "imenu_cells_ids.h"
+@@ -2859,6 +2880,25 @@ static void first_run(cm_t *c)
+         if (b) for (u32 i = 0; i < sizeof(bt_t) / 4u; i++) b[i] = 0u;
+         c->burst_viewall_off = (u32)b;
+     }
++#ifdef DX_PROBE
++    dxp_alloc(c);
++#endif
++#ifdef DX4K_EXP
++    if (BTP(c) && !BTP(c)->dx4k_mem) {
++        dx4k_t *x = (dx4k_t *)z5_alloc(sizeof(dx4k_t), 0);
++        if (x) { zero_words((u32 *)x, sizeof(dx4k_t) / 4u); dx4k_init(x); x->ctx_copy = (u32)z5_alloc(DX4K_CTX_BYTES, 0);
++#ifdef DX4K_REMAP
++               x->rm_buf = (u32)z5_alloc(DX4K_RM_BYTES, 0);
++#endif
++#ifdef DX4K_REGSNAP
++               BTP(c)->rs_buf = (u32)FW(alloc_fn, FW_ALLOC)(0xC000u, 0);
++#endif
++#ifdef DX4K_A7HOOK
++               x->a7_wrap = img_addr(c, a7c_wrap); x->a7_orig = img_addr(c, (const void *)a7c_orig);
++#endif
++               BTP(c)->dx4k_mem = (u32)x; }
++    }
++#endif
+ #endif
+     cfg_defaults(c);
+     cfg_load(c); /* Later GUI callbacks retry with elapsed time, not a tight loop. */
+diff --git a/src/card_module/vui_card.inc b/src/card_module/vui_card.inc
+index 71af3a8..25f1e78 100644
+--- a/src/card_module/vui_card.inc
++++ b/src/card_module/vui_card.inc
+@@ -2509,7 +2509,15 @@ IMG_FN static void vui_hook(u32 kind, u32 *r)
+ #endif
+ IMG_FN static u32 vui_entry(u32 kind, u32 *r)
+ {
+-    if (kind >= DXOFF_FIRST && kind <= DXOFF_LAST) return kind;   /* C139: stock 4K sizes */
++    if (kind >= DXOFF_FIRST && kind <= DXOFF_LAST) {               /* C139: stock 4K sizes */
++#if defined(DX_PROBE) && !defined(DX4K_RELEASE)
++        dxp_record(cm_get(), kind, r);                            /* stock values, before any change */
++#endif
++#ifdef DX4K_EXP
++        dx4k_apply(cm_get(), kind, r);                            /* experimental 4K24 DX */
++#endif
++        return kind;
++    }
+ #ifdef LUT_LV
+     if (kind == LV_KIND) return lut_lv_mipu(cm_get(), r);   /* B108 firmware, live-view apply */
+ #endif
+@@ -2521,6 +2529,12 @@ IMG_FN static u32 vui_entry(u32 kind, u32 *r)
+ #ifdef SKIN_F2
+     if (kind == F2_KIND) { f2_shot(cm_get(), r); return kind; }   /* F2 firmware hook: never reaches vui_hook */
+ #endif
++#endif
++#ifdef DX4K_KLOG
++    if (kind >= 19u && kind <= 28u) dx4k_klog(cm_get(), kind, r);   /* v45: log before the photo-aspect logic */
++#endif
++#ifdef DX4K_K19LOG
++    if (kind == 19u) dx4k_k19(cm_get(), r);    /* v44: log before the photo-aspect logic */
+ #endif
+     if (kind >= AF_K_CFG && kind <= AF_K_LAST) return af_hook(kind, r);   /* B2 (-DB2_LVSZ): 28 */
+ #ifdef LIVE_PHOTO
+@@ -2529,6 +2543,9 @@ IMG_FN static u32 vui_entry(u32 kind, u32 *r)
+     vui_hook(kind, r);
+ #ifdef LIVE_PHOTO
+     if (kind == VUI_K_CLEAR && *(volatile u8 *)VUI_TARGET == VUI_TARGET_OSD) lp_vui_toast(cm_get());
++#endif
++#ifdef DX4K_EXP
++    if (kind == VUI_K_CLEAR && *(volatile u8 *)VUI_TARGET == VUI_TARGET_OSD) dx4k_badge(cm_get());
+ #endif
+     return kind;
+ }
+diff --git a/src/card_module/dxprobe.inc b/src/card_module/dxprobe.inc
+new file mode 100644
+--- /dev/null
++++ b/src/card_module/dxprobe.inc
+@@ -0,0 +1,1548 @@
++/* DX_PROBE: read-only recorder for the C125 4K hooks (kinds 60-70).
++ *
++ * The C140 module answers these kinds at once (dxoff139.inc). This file keeps that answer: r[] is never written,
++ * so the camera does exactly what stock C140 does. It only copies what the stock functions already read or wrote
++ * into a 2 KiB block (bt_t.dxp_mem, allocated in first_run) and appends that block to the manual DIAG record at
++ * file offset 0x200 (diag_save). Decoder: tools/decode_dxp.py (workspace copy).
++ *
++ * Trampoline layout (read from the C125 append): r[0..13] = r0..r12, lr after the call; r[14..17] = entry frame,
++ * that is the original r0, r1, r2 (kinds 63-70) or r4 (kinds 60-62), and the caller's lr.
++ * Post hooks (60-68) put the stock result in r[4] (60), r[2] (61, 62) or r[3] (63-68). Pre hooks (69, 70) run
++ * before the stock function; r[3] = 0 keeps the stock context.
++ *
++ * Only memory the stock function itself has just read or written is dereferenced, with byte or halfword loads.
++ * camera_verified: false. */
++
++#define DXP_MAGIC   0x31505844u        /* 'DXP1' */
++#define DXP_WORDS   1536u              /* v2: words 512..1023 = per-key tables; v3: 1024..1535 = mode-8 start trace */
++#define DXP_TR      1024u              /* [0] events kept, [1] ms of the first mode-8 call, [4..] 127 x {kind|seq<<8, ms, a, b} */
++#define DXP_RING    256u               /* words 256..511: 64 events x 4 words */
++#define DXP_EVENTS  64u
++
++typedef struct {
++    u32 w[DXP_WORDS];
++} dxp_t;
++
++/* word map (see decode_dxp.py):
++ *   0 magic, 1 version, 2 ms at save, 3 events recorded (total)
++ *   4..15  calls per kind 60..71
++ *   16 + 16 * (kind - 60) .. +15  last call of that kind (kinds 60..70 -> words 16..191)
++ *   192..255 reserved
++ *   256..511 event ring: { kind | (seq << 8), ms, a, b }
++ *   512..1023 v2 key tables: kinds 61..68 x 8 entries x 8 words { key | 1 << 31, count, v0..v5 } */
++#define DXP_KT      512u
++
++/* v2: remember the values seen for each distinct key, so short phases (recording start) survive in the log */
++IMG_FN static void dxp_key(u32 *w, u32 kind, u32 key, u32 v0, u32 v1, u32 v2, u32 v3)
++{
++    if (kind < 61u || kind > 68u) return;
++    u32 *t = w + DXP_KT + 64u * (kind - 61u);
++    key |= 0x80000000u;
++    for (u32 i = 0; i < 8u; ++i, t += 8) {
++        if (t[0] == key || !t[0]) {
++            t[0] = key; t[1]++;
++            t[2] = v0; t[3] = v1; t[4] = v2; t[5] = v3; t[6] = *(volatile u32 *)CM_MS_CLOCK;
++            return;
++        }
++    }
++}
++
++IMG_FN static u32 dxp_b(u32 p, u32 off) { return *(volatile const u8 *)(p + off); }
++IMG_FN static u32 dxp_h(u32 p, u32 off) { return *(volatile const u8 *)(p + off) | (u32)*(volatile const u8 *)(p + off + 1u) << 8; }
++/* two halfwords stored by stock code, read byte-wise (the pointer may be only 2-aligned) */
++IMG_FN static u32 dxp_hh(u32 p) { return dxp_h(p, 0u) | dxp_h(p, 2u) << 16; }
++
++IMG_FN static void dxp_record(cm_t *c, u32 kind, const u32 *r)
++{
++    if (!c || !r || !BTP(c) || !BTP(c)->dxp_mem || kind < 60u || kind > 71u) return;
++    dxp_t *d = (dxp_t *)BTP(c)->dxp_mem;
++    u32 *w = d->w;
++    u32 k = kind - 60u;
++    u32 n = ++w[4u + k];
++    u32 seq = ++w[3];
++    u32 a = 0u, b = 0u;
++    if (kind <= 70u) {
++        u32 *s = w + 16u + 16u * k;
++        s[0] = n;
++        s[1] = r[14]; s[2] = r[15]; s[3] = r[16]; s[4] = r[17];   /* args, caller */
++        s[5] = *(volatile u32 *)CM_MS_CLOCK;
++        switch (kind) {
++        case 60: {                                    /* 0x10198818(src, dst) -> r[4]; dst[0..0x19] written */
++            u32 src = r[14], dst = r[15];
++            s[6] = r[4];
++            if (dst) for (u32 i = 0; i < 0x1Au; ++i) ((u8 *)(s + 7))[i] = (u8)dxp_b(dst, i);  /* words 7..13 */
++            if (src) s[14] = dxp_b(src, 0x13Cu) | dxp_b(src, 0x128u) << 8 | dxp_b(src, 0xCCu) << 16;
++            a = dst ? dxp_b(dst, 0u) | dxp_b(dst, 1u) << 8 | dxp_b(dst, 0x14u) << 16 : 0u;
++            b = r[4];
++            break;
++        }
++        case 61: case 62: case 67: {                  /* record a / b / c pointer for (mode, sub) */
++            u32 rec = kind == 67u ? r[3] : r[2];
++            s[6] = rec;
++            if (rec) for (u32 i = 0; i < 8u; ++i) s[7 + i] = dxp_hh(rec + 4u * i);  /* first 32 bytes (ROM table) */
++            a = r[14] | r[15] << 8; b = rec;
++            break;
++        }
++        case 63: case 64: {                           /* (mode, sub, out u16[2]) -> r[3]; out written when 1 */
++            s[6] = r[3];
++            if (r[3] == 1u && r[16]) s[7] = dxp_hh(r[16]);
++            a = r[14] | r[15] << 8; b = s[7];
++            break;
++        }
++        case 65: {                                    /* v9 fix: kind 65 = 0x101BBC06(cfg, size, offset) (trampoline 0x41) */
++            u32 cfg = r[14];
++            s[6] = r[3];
++            s[7] = cfg ? dxp_b(cfg, 0u) | dxp_b(cfg, 1u) << 8 | dxp_b(cfg, 2u) << 16 : 0u;
++            s[8] = r[15] ? dxp_hh(r[15]) : 0u;
++            s[9] = r[16] ? dxp_hh(r[16]) : 0u;
++            a = s[7]; b = s[8];
++            break;
++        }
++        case 66: {                                    /* v9 fix: kind 66 = 0x1014445E(out, ctx, ..) buffer plan (0x42) */
++            u32 o = r[14];                            /* out: u8 kind, u8 -, u16 pitch, w, h, w2, h2 */
++            s[6] = r[3];
++            s[7] = o ? dxp_b(o, 0u) | dxp_h(o, 2u) << 16 : 0u;
++            s[8] = o ? dxp_hh(o + 4u) : 0u;
++            s[9] = o ? dxp_hh(o + 8u) : 0u;
++            s[10] = r[15] ? dxp_b(r[15], 0u) | dxp_b(r[15], 0x4CCu) << 8 | dxp_b(r[15], 0x4CDu) << 16 : 0u;
++            a = s[7]; b = s[8];
++            break;
++        }
++        case 68: {                                    /* 0x101BBCF6(cfg, out, ..): cfg only (out not always written) */
++            u32 cfg = r[14];
++            s[6] = r[3];
++            if (cfg) s[7] = dxp_b(cfg, 0u) | dxp_b(cfg, 1u) << 8 | dxp_b(cfg, 2u) << 16;
++            a = s[7]; b = r[3];
++            break;
++        }
++        case 69: {                                    /* pre: 0x10145354(ctx, size, rect); fields it reads */
++            u32 ctx = r[14];
++            if (ctx) {
++                s[6] = dxp_b(ctx, 0u) | dxp_b(ctx, 1u) << 8 | dxp_b(ctx, 0x4CCu) << 16 | dxp_b(ctx, 0x4CDu) << 24;
++                s[7] = dxp_b(ctx, 0x4CEu) | dxp_b(ctx, 0xA4u) << 8 | dxp_b(ctx, 0x464u) << 16 | dxp_b(ctx, 0x1441u) << 24;
++                s[8] = *(volatile const u32 *)(ctx + 4u);
++                s[9] = *(volatile const u32 *)(ctx + 0x10u);
++            }
++            a = s[6]; b = s[7];
++            break;
++        }
++        case 70:                                      /* pre: 0x101460F2(desc, info, kind) */
++            a = r[16]; b = r[17];
++            break;
++        default: break;
++        }
++    }
++    if (kind <= 70u) {
++        const u32 *s2 = w + 16u + 16u * k;
++        switch (kind) {
++        case 61: case 62: case 67: dxp_key(w, kind, r[14] | r[15] << 8, s2[6], s2[7], s2[8], r[17]); break;
++        case 63: case 64:          dxp_key(w, kind, r[14] | r[15] << 8, s2[6], s2[7], r[17], 0u); break;
++        case 65:                   dxp_key(w, kind, s2[7], s2[8], s2[9], r[3], r[17]); break;   /* capture size */
++        case 66:                   dxp_key(w, kind, s2[10], s2[7], s2[8], s2[9], r[17]); break; /* buffer plan */
++        case 68:                   dxp_key(w, kind, s2[7], r[3], r[15], r[16], r[17]); break;
++        default: break;
++        }
++    }
++    u32 *e = w + DXP_RING + 4u * ((seq - 1u) % DXP_EVENTS);
++    e[0] = kind | seq << 8; e[1] = *(volatile u32 *)CM_MS_CLOCK; e[2] = a; e[3] = b;
++    /* v3: freeze the first 127 events from the first front-end mode-8 (recording) call on */
++    {
++        u32 *tr = w + DXP_TR;
++        u32 m8 = ((kind >= 61u && kind <= 64u) || kind == 67u) ? r[14] == 8u :
++                 (kind == 65u || kind == 68u) ? (w[16u + 16u * k + 7u] & 0xFFu) == 8u : 0u;
++        if (!tr[3] && m8) { tr[1] = e[1]; tr[2] = seq; tr[3] = 1u; }
++        if (tr[3] && tr[0] < 127u) {
++            u32 *q = tr + 4u + 4u * tr[0];
++            q[0] = e[0]; q[1] = e[1]; q[2] = a; q[3] = b;
++            tr[0]++;
++        }
++    }
++}
++
++static void dxp_alloc(cm_t *c)   /* first_run only (loader image) */
++{
++    if (!c || !BTP(c) || BTP(c)->dxp_mem) return;
++    u32 *m = (u32 *)z5_alloc(sizeof(dxp_t), 0);
++    if (!m) return;
++    zero_words(m, DXP_WORDS);
++    m[0] = DXP_MAGIC; m[1] = 4u;
++    BTP(c)->dxp_mem = (u32)m;
++}
++
++#ifdef DX4K_EXP
++IMG_FN static void dx4k_snap(cm_t *c, u32 *w);
++#endif
++/* Append the block at offset 0x200 of the DIAG file that diag_save has just written and verified. */
++IMG_FN static u32 dxp_store(cm_t *c, char *path)
++{
++    if (!c || !BTP(c) || !BTP(c)->dxp_mem) return 0u;
++    u32 *w = ((dxp_t *)BTP(c)->dxp_mem)->w;
++    w[2] = *(volatile u32 *)CM_MS_CLOCK;
++#ifdef DX4K_EXP
++    dx4k_snap(c, w);                   /* words 192..199 */
++#endif
++    u32 f[16], pos = 0u, got = 0u;
++    if (!dg140_open(f, path, FS_WRITE_EXISTING)) return 0u;
++    if (dg140_size(f) && FW(seek_fn, FW_SEEK)(f[2], 0x200u, 0u, &pos) == 1 && pos == 0x200u) {
++        for (u32 x = (u32)w & ~31u; x < (u32)w + sizeof(dxp_t); x += 32u)
++            __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1" :: "r"(x) : "memory");
++        __asm__ volatile ("dsb sy" ::: "memory");
++        FW(write_fn, FW_WRITE)(f[2], w, sizeof(dxp_t), &got);
++    }
++    FW(close_fn, FW_CLOSE)(f);
++    return got == sizeof(dxp_t);
++}
++
++#ifdef DX4K_EXP
++/* DX4K_EXP v2: 4K UHD 24p from the 1:1 DX window. camera_verified: false. Experimental, card module only.
++ *
++ * Probe E1 (DIAG02-04): kind 60 copies the settings into LV-manager ctx+0x4CC; 4K24 = {area 7, 0x4CD 2, 0x4CE 6},
++ * FHD24 FX {4, 1, 6}, FHD24 DX {5, 1, 6}. Front-end lookups use (mode 4, sub 7) in 4K; modes 4 and 8 have one
++ * record each (A: 2116 rows, 3768 wide, x 176). Stock 0x101BBC06 already holds DX branches for modes 4 and 8:
++ * 3952 x 2250 (mode 8 with y offset 8); LV crop tables hold column 5 = 3940 x 2218.
++ * E2 (v1, mode 4 only): live view changed, record start hung the camera (live view and AF kept running).
++ * v2: same switch, now also for front-end mode 8 (assumed to be the recording path: full-size record b),
++ * plus a "DX" badge on the OSD while the switch is active.
++ * E3 (probe v2, DIAG05): recording does use mode 8 (rec a 0x1167DD48, b 0x1167F2E8 -> 3768 x 2116, c 0x1168300C);
++ * kind 68 gives the scaler crop 3744 x 2106 (mode 8) / 934 x 524 (mode 4). v2 badge shown, record still hung.
++ * v9: the C125 trampolines put 0x101BBC06 (capture size) on kind 65 and 0x1014445E (buffer plan) on kind 66; the
++ *     WonderLantern notes list them the other way round and v1-v8 followed the notes, so neither ever matched: the
++ *     capture and the buffers stayed 4K-sized under DX front-end records (v8: artifacts, stalls). Swapped.
++ * v3: kind 68 now returns the stock DX answer (emulated): 3936 x 2214 (mode 8) / 984 x 552 (mode 4). Still hung.
++ * v4: the stock buffer plan 0x1014445E, already driven by ctx 0x4CC = 5, sizes DX as 3952 x 2234 (recording)
++ *     and 988 x 562 (LV); v1-v3 front-end records said 2250 rows. Records now follow the plan: A rows 2234,
++ *     mode 8 y offset 8 (stock capture offset), B4 LV 988 x 562, B8 3952 x 2234. */
++#define DX4K_REC_A4 0x1167D8E0u        /* front-end record a, mode 4 (376 bytes) */
++#define DX4K_REC_B4 0x1167F12Cu        /* front-end record b, mode 4 (148 bytes) */
++#define DX4K_REC_A8 0x1167DD48u        /* front-end record a, mode 8 */
++#define DX4K_REC_B8 0x1167F2E8u        /* front-end record b, mode 8 */
++#define DX4K_CTX_BYTES 0x3000u        /* v8: LV ctx copied for kinds 69/70 (fields up to 0x2CD0 are used) */
++#define DX4K_CAP_W  3952u             /* DX capture width (full-DX variant) */
++#define DX4K_PITCH(w) ((((w) * 3u / 2u) + 15u) / 16u * 16u)   /* 12-bit packed, 16-byte rows: 3768 -> 5664, 3952 -> 5936, 942 -> 1424 */
++#ifdef DX4K_ROWS2116
++/* v10 diagnostic: keep the stock 4K sensor window (capture 4120 x 2116) and only widen the crop inside it to
++ * 3952 columns (x 84 instead of 176). The picture is ~5% horizontally squeezed (3928 x 2106 -> 3840 x 2160); the
++ * point is to test whether the v9 stalls come from asking for 2250 rows the sensor never sends. */
++/* v11: v10 showed a stripe of random coloured dots at the right edge (photo, 2026-12-19): the columns past ~3976 of
++ * the 4120 capture are not valid picture. Keep x 84 and trim the right side: 3888 wide (right edge 3972). */
++#ifndef DX4K_W
++#define DX4K_W      3888u
++#endif
++#ifdef DX4K_TG2250
++#ifndef DX4K_ROWS
++#define DX4K_ROWS   2250u      /* v21: sensor / TG rows (-DDX4K_ROWS=2280u for area 0, 1.49x) */
++#endif
++/* v12 (2026-12-19): the sensor timing generator takes its rows from the 4K mode record of the sensor table blob
++ * ([0xC18E62FC] = 0xC8500000, record + 0x1030: 4168 x 4120, margins 48 / 12, 2116 rows; RWS4). dx4k_tg() sets those
++ * rows to 2250 in RAM while 4K24 is selected (kind 60) and puts 2116 back otherwise; every size below follows. */
++#define DX4K_CAP_H  DX4K_ROWS
++#define DX4K_ACT_H  DX4K_ROWS
++#define DX4K_LV_H   (DX4K_ROWS / 4u)                  /* 2250 / 4 (stock DX plan: 562) */
++#define DX4K_LVO_H  552u
++#ifdef DX4K_CROP5
++#ifndef DX4K_OUT_H
++#define DX4K_OUT_H  2214u                             /* v17: stock DX answer (area-5 crop 3936 x 2214) */
++#endif
++#else
++#define DX4K_OUT_H  2240u                             /* rows - 10, as stock 2116 -> 2106 */
++#endif
++#else
++#define DX4K_CAP_H  2116u
++#define DX4K_ACT_H  2116u
++#define DX4K_LV_H   528u
++#define DX4K_LVO_H  524u
++#define DX4K_OUT_H  2106u
++#endif
++#ifndef DX4K_X
++#define DX4K_X      84u
++#endif
++#define DX4K_LV_W   (DX4K_W / 4u)                     /* 4K: 3768 -> 942 */
++#ifdef DX4K_CROP5
++#define DX4K_LVO_W  984u                              /* v17: stock DX answers of 0x101BBCF6 */
++#ifndef DX4K_OUT_W
++#define DX4K_OUT_W  3936u
++#endif
++#else
++#define DX4K_LVO_W  (DX4K_LV_W - 8u)                  /* 4K: 942 -> 934 */
++#define DX4K_OUT_W  (DX4K_W - 24u)                    /* 4K: 3768 -> 3744 */
++#endif
++#else
++#define DX4K_CAP_H  2250u             /* sensor capture rows (0x101BBC06 area 5) */
++#define DX4K_ACT_H  2234u             /* v4: active rows = stock buffer plan 0x1014445E for area 5 (3952 x 2234) */
++#ifdef DX4K_TG2250
++/* v14: with -DDX4K_SENWIN the sensor's own window (first row / row count, sensor registers 0x0011 / 0x0013) is set
++ * to 916 / 2250 as well (v13 picture: only ~2116 real rows, magenta below). */
++/* v13 (2026-12-19): v12b recorded with the sensor at 2250 rows, but the picture kept the stock 4K field of view
++ * (DSC_1167 FHD DX vs DSC_1168 4K: 4K 1.0505x larger = 1.60x crop): the final crop comes from the live-view crop
++ * selector / ELBY tables (kinds 69 / 70, column 7), which v10 / v12b left stock. v13 = v9 (all DX sizes, 69 / 70 with
++ * a ctx copy at area 5) on top of the sensor table at 2250 rows, centred in the 4120-wide sensor line (x 84). */
++#define DX4K_X      84u
++#else
++#define DX4K_X      0u
++#endif
++#define DX4K_W      3952u
++#define DX4K_LV_W   988u              /* v4: stock buffer plan, LV (ctx[4] = 1) area 5: 988 x 562 */
++#define DX4K_LV_H   562u
++#define DX4K_LVO_W  984u              /* v3: stock 0x101BBCF6 DX answer for mode 4 (984 x 552) */
++#define DX4K_LVO_H  552u
++#define DX4K_OUT_W  3936u             /* v3: stock 0x101BBCF6 DX answer for mode 8 */
++#define DX4K_OUT_H  2214u
++#endif
++
++typedef struct {
++    u32 active;                        /* 1 while the current 4K settings were switched to DX */
++    u32 n60, n61, n62, n63, n64, n66;  /* changes made per kind */
++    u32 n8;                            /* changes made for front-end mode 8 */
++    u32 n68;                           /* v3: output-size changes */
++    u32 m8_start;                      /* v5: ms of the first switched mode-8 call (recording start), 0 none */
++    u32 dumps;                         /* v5/v6: automatic DIAG saves done (v6: max 8, every 5 s) */
++    u32 seen_ms, last_save, ticks;     /* v6: last ms the switch was active; last automatic save; task ticks */
++    u32 n65, n69, n70;                 /* v8 */
++    u32 ctx_copy;                      /* v8: DX4K_CTX_BYTES heap copy of the LV ctx (area 5) */
++    u32 lv_movie;                      /* v8: last LV ctx[0] seen by kind 69 (1 = movie) */
++    u32 badge;                         /* 0 = not drawn, else 1 | ori << 8 */
++    u32 badge_ms;
++#ifdef DX4K_ARM
++    u32 armed;                         /* v20: 1 once a non-4K24 settings copy was seen */
++#endif
++#ifdef DX4K_REMAP
++    u32 rm_buf;                        /* v33: 0x3000 heap bytes (first_run): 4 KiB page copy + 1 KiB L2 table */
++    u32 rm_state, rm_l1_old, rm_l1_new, rm_par, rm_page, rm_sets, rm_err;
++    u32 rm_page2, rm_c7[10];          /* v34: crop-table page copy; stock column 7 of the 10 rows */
++#endif
++#ifdef DX4K_ROMTPL
++    u32 tp_state, tp_sets, tp_refused, tp_par;   /* v31: front-end templates rec a written in the firmware image */
++    u32 tp_syncs, tp_cores;                     /* v32: stale-line invalidations; MPIDR cores seen (bit per core) */
++#endif
++#ifdef DX4K_BUFW
++    u32 bw_sets, bw_seen, bw_last;      /* v36: recording job width 3768 -> DX4K_W */
++#endif
++#ifdef DX4K_RAMEARLY
++    u32 re_sets, re_first;            /* v39: size records 13 / 8 kept at DX from the first task tick */
++#endif
++#ifdef DX4K_REGW2
++    u32 r2_n[3], r2_v[3], r2_last;   /* v42: writes per register, value found before the last write */
++#endif
++#ifdef DX4K_REGW
++    u32 rw_sets, rw_seen, rw_last;     /* v41: register 0x20202048 / 0x20202848 width 3768 -> DX4K_W */
++#endif
++#ifdef DX4K_PDAREA
++    u32 pd_writes, pd_restores, pd_mask, pd_seen;   /* v28: AF / phase-detect frame sizes set to DX4K_ROWS */
++#endif
++#ifdef DX4K_TG2250
++    u32 tg_state, tg_sets, tg_restores, tg_refused;   /* v12: blob patch (1 = 2250 rows written) */
++#endif
++#ifdef DX4K_ONE2ONE
++    u32 o2o_state, o2o_par, o2o_sets, o2o_refused;     /* v19: crop table patch (1 = 3840 x 2160 written) */
++#endif
++#ifdef DX4K_AUTOARM
++    u32 aa_state, aa_t0, aa_m3, aa_fakes, aa_ms_m3, aa_ms_on;   /* v48: arm the DX by itself after a 4K24 power-on */
++#endif
++#ifdef DX4K_EVLOG
++    u32 ev_n, ev_last[16];             /* v47: event timeline (kind 60 copies, mode changes) */
++#endif
++#ifdef DX4K_REALAREA
++    u32 ra_ctx, ra_on, ra_sets, ra_restores, ra_ms, ra_bad;   /* v46: area 7 -> DX4K_AREA_REC in the real ctx while recording */
++#endif
++#ifdef DX4K_KLOG
++    u32 kl_n;                        /* v45: calls of the C125 photo-aspect hooks 19..28 */
++#endif
++#ifdef DX4K_K19LOG
++    u32 k19_n;                       /* v44: calls of the C125 pre-hook 19 (geometry config 0x10142A7C) */
++#endif
++#ifdef DX4K_A7HOOK
++    u32 a7_wrap, a7_orig, a7_state, a7_par, a7_b0, a7_b1, a7_tries, a7_cores, a7_n;   /* v43: code hook on 0x10142A7C */
++#endif
++    u16 rec_a4[188], rec_b4[74], rec_a8[188], rec_b8[74];
++} dx4k_t;
++
++static void dx4k_copy(u16 *dst, u32 src, u32 n)  /* first_run only */
++{
++    const volatile u16 *p = (const volatile u16 *)src;
++    for (u32 i = 0; i < n; ++i) dst[i] = p[i];
++}
++
++static void dx4k_init(dx4k_t *x)       /* first_run only */
++{
++    dx4k_copy(x->rec_a4, DX4K_REC_A4, 188u); dx4k_copy(x->rec_b4, DX4K_REC_B4, 74u);
++    dx4k_copy(x->rec_a8, DX4K_REC_A8, 188u); dx4k_copy(x->rec_b8, DX4K_REC_B8, 74u);
++    u16 *a[2] = { x->rec_a4, x->rec_a8 };
++    for (u32 i = 0; i < 2u; ++i) {
++        a[i][0] = DX4K_ACT_H;          /* rows (4K: 2116 = its buffer plan) */
++#ifdef DX4K_ROWS2116
++        a[i][1] = 0u;                  /* v10: stock 4K y offset */
++#else
++        a[i][1] = i ? 8u : 0u;         /* y offset (kind 63 second value): stock capture offset, mode 8 = 8 */
++#endif
++        a[i][2] = DX4K_W;              /* width (4K: 3768) */
++        a[i][3] = DX4K_X;              /* x offset (4K: 176) */
++    }
++    x->rec_b4[0x16 / 2] = DX4K_ACT_H;  /* rows (4K: 2116) */
++    x->rec_b4[0x1A / 2] = DX4K_LV_W;   /* LV width (4K: 942) */
++    x->rec_b4[0x6C / 2] = DX4K_LV_H;   /* LV height (4K: 528) */
++    x->rec_b8[0x16 / 2] = DX4K_ACT_H;  /* rows (4K: 2116) */
++    x->rec_b8[0x1A / 2] = DX4K_W;      /* full-size width (4K: 3768) */
++}
++
++IMG_FN static void dx4k_put_hh(u32 p, u32 w, u32 h)   /* stock out u16[2], maybe only 2-aligned */
++{
++    volatile u8 *q = (volatile u8 *)p;
++    q[0] = (u8)w; q[1] = (u8)(w >> 8); q[2] = (u8)h; q[3] = (u8)(h >> 8);
++}
++
++#ifdef DX4K_TG2250
++#define DX4K_BLOB_PTR  0xC18E62FCu                     /* [0xC18E62E4 + 0x18]: sensor table blob (camera: 0xC8500000) */
++#define DX4K_REC4K     0x1030u                         /* 4K mode record (0x50 bytes; u16 [9..13] = 4168 4120 48 12 rows) */
++#define DX4K_SENREC    (0xB9C30u + 4u * 256u + 10u)    /* v14: sensor window command of type-1 record 4 (0xBA03A) */
++#ifndef DX4K_SEN_FIRST
++#define DX4K_SEN_FIRST 916u             /* v14/v15; v16: -DDX4K_SEN_FIRST=912u (984 - 72: keeps the 12-row pattern phase) */
++#endif
++#define DX4K_REC4K2    0x43DCu                         /* second 4K table entry: 48 12 4120 rows 600 (rows at +6 = 0x43E2) */
++#ifdef DX4K_RAMTAB
++#define DX4K_RT_ADDR   0xC18DE20Cu                     /* RAM 4K record: 3768 2116 12 5 3744 2106 3744 2106 (u32) */
++#ifndef DX4K_RT_OX
++#define DX4K_RT_OX     6u                              /* area 0: read offset (6, 4) + crop offset (0, 0) */
++#define DX4K_RT_OY     4u
++#endif
++#endif
++#ifdef DX4K_GAINTAB
++/* v29 (E42): blob + 0x15EA0 is the only record of its kind sized for 4K: u16 16384, 16384, 2104, 2104, 1, 1, 0, ...,
++ * [15] 2104, [16] 0, [17] 2104, [18] 12 (2104 = 2116 - 12 margin rows). Its siblings hold 3072 or 1024 rows. If it is
++ * a per-row correction span, rows past 2116 of the DX window are left out (bottom band). DX: 2104 -> rows - 12. */
++#define DX4K_GTREC     0x15EA0u
++#endif
++#ifdef DX4K_WINTAB
++/* v26 (E37): blob + 0x160270.. holds the readout window of each sensor mode in image rows (u16 W, Y0, H, X0):
++ * full 6040/0/4032, 4K 4120/958/2116 (958 = sensor first row 984 - 26 margin rows), FHD 2012/104/1134, DX 3:2
++ * 6040/{0,692,1384}/2648 (= sensor 26/718/1410 - 26). v12-v25 changed the sensor and TG rows but left this entry at
++ * 958/2116: whatever reads it (colour shading?) placed the correction 72-82 rows off (stripes when starting above
++ * ~912) and stopped after 2116 rows (the band at the bottom). Now Y0 = first - 26 and H = rows follow the window. */
++#define DX4K_WINREC    0x16028Au                       /* u16 4120, 958 (Y0), 2116 (H), 0 */
++#endif
++#if defined(DX4K_ROMTPL) || defined(DX4K_REMAP)
++/* v31 (E45): the front-end record "rec a" of the 4K sensor modes lives in the firmware image: mode 4 (LV) 0x1167D8E0,
++ * mode 8 (record) 0x1167DD48 (table 0x1167F8B8 + mode * 8; u16 rows, y0, width, x0 = 2116, 0, 3768, 176; mode 4 also
++ * [184] 942 LV width, [185] 3768). Kind 61 hands out the module's copy, but RWS8 (seq 279) showed the stock 3768 x
++ * 2116 logged at the recording start (ms = m8_start) next to the ORIGINAL pointers: other code reads the table
++ * directly. The image is mapped read-only (v19: PAR 0x1B = permission fault, section). This core only, interrupts
++ * off: DACR = manager for every domain, ATS1CPW must then pass, write, clean to PoC, DACR back. */
++#define DX4K_TPL4      0x1167D8E0u
++#define DX4K_TPL8      0x1167DD48u
++IMG_FN static u32 dx4k_tp_ok(volatile u16 *t, u32 lv)   /* 1 stock, 2 ours, 0 anything else */
++{
++    u32 st = t[0] == 2116u && t[1] == 0u && t[2] == 3768u && t[3] == 176u && t[4] == 1u && t[5] == 1008u;
++    u32 dx = t[0] == DX4K_ROWS && t[1] == 0u && t[2] == DX4K_W && t[3] == DX4K_X && t[4] == 1u && t[5] == 1008u;
++    if (lv) {
++        st = st && t[184] == 942u && t[185] == 3768u && t[186] == 2060u && t[187] == 16u;
++        dx = dx && t[184] == DX4K_W / 4u && t[185] == DX4K_W && t[186] == 2060u && t[187] == 16u;
++    }
++    return st ? 1u : dx ? 2u : 0u;
++}
++
++#endif
++#ifdef DX4K_ROMTPL
++/* v32: v31 wrote and read back its values, yet later reads (other contexts) saw the stock ones and it rewrote them 175
++ * times: PAR 0x1167D050 = inner write-back, outer non-cacheable, NON-SHAREABLE, so the other core keeps its own
++ * clean copy of these lines. Data are cleaned to PoC right after the write; every core that runs module code now
++ * invalidates the three lines (nobody else writes there, so no dirty data can be lost) and reloads from memory. */
++IMG_FN static void dx4k_tp_sync(dx4k_t *x)
++{
++    u32 mp;
++    __asm__ volatile ("mrc p15, 0, %0, c0, c0, 5" : "=r"(mp));
++    x->tp_cores |= 1u << (mp & 3u);
++    __asm__ volatile ("dsb sy\nmcr p15, 0, %0, c7, c6, 1\nmcr p15, 0, %1, c7, c6, 1\nmcr p15, 0, %2, c7, c6, 1\ndsb sy\nisb"
++                      :: "r"(DX4K_TPL4), "r"((DX4K_TPL4 + 368u) & ~31u), "r"(DX4K_TPL8 & ~31u) : "memory");
++    x->tp_syncs++;
++}
++
++IMG_FN static void dx4k_tp(dx4k_t *x, u32 want)
++{
++    dx4k_tp_sync(x);
++    volatile u16 *t4 = (volatile u16 *)DX4K_TPL4, *t8 = (volatile u16 *)DX4K_TPL8;
++    u32 k4 = dx4k_tp_ok(t4, 1u), k8 = dx4k_tp_ok(t8, 0u), goal = want ? 2u : 1u;
++    if (!k4 || !k8 || DX4K_X + DX4K_W / 2u != 2060u) { x->tp_refused++; return; }
++    if (k4 == goal && k8 == goal) { x->tp_state = goal; return; }
++    {
++        u32 cpsr, dacr, par, h = want ? DX4K_ROWS : 2116u, w = want ? DX4K_W : 3768u, ox = want ? DX4K_X : 176u;
++        __asm__ volatile ("mrs %0, cpsr\ncpsid if\nmrc p15, 0, %1, c3, c0, 0" : "=r"(cpsr), "=r"(dacr) :: "memory");
++        __asm__ volatile ("mcr p15, 0, %1, c3, c0, 0\nisb\nmcr p15, 0, %2, c7, c8, 1\nisb\nmrc p15, 0, %0, c7, c4, 0"
++                          : "=&r"(par) : "r"(0xFFFFFFFFu), "r"((u32)t4) : "memory");
++        x->tp_par = par;
++        if (!(par & 1u)) {
++            t4[0] = (u16)h; t4[2] = (u16)w; t4[3] = (u16)ox; t4[184] = (u16)(w / 4u); t4[185] = (u16)w;
++            t8[0] = (u16)h; t8[2] = (u16)w; t8[3] = (u16)ox;
++            __asm__ volatile ("mcr p15, 0, %0, c7, c14, 1\nmcr p15, 0, %1, c7, c14, 1\nmcr p15, 0, %2, c7, c14, 1\ndsb sy"
++                              :: "r"((u32)t4 & ~31u), "r"(((u32)t4 + 368u) & ~31u), "r"((u32)t8 & ~31u) : "memory");
++        }
++        __asm__ volatile ("mcr p15, 0, %0, c3, c0, 0\nisb\nmsr cpsr_c, %1" :: "r"(dacr), "r"(cpsr) : "memory", "cc");
++        if (par & 1u) { x->tp_refused++; return; }
++    }
++    if (dx4k_tp_ok(t4, 1u) == goal && dx4k_tp_ok(t8, 0u) == goal) { x->tp_state = goal; if (want) x->tp_sets++; }
++    else x->tp_refused++;
++}
++#endif
++
++#ifdef DX4K_REMAP
++/* v33 (E46): v31/v32 showed the firmware image cannot be written: with DACR = manager the store is accepted into the
++ * D-cache but never reaches DRAM (cleaned + invalidated read-back = stock; something below the MMU drops it). Instead
++ * the 1 MiB section 0x11600000 is split into 256 small pages through a level-2 table in our heap: 255 pages map the
++ * same physical pages with the same attributes, page 0x1167D000 (the rec-a templates of the 4K modes) maps a copy in
++ * our heap, which we can write. TTBCR 0, TTBR0 0xC2A54000, 1 MiB sections (A41). The remap stays for the power-up;
++ * DX on / off only rewrites the template values in the copy. Every step is checked; any mismatch -> L1 entry back.
++ * rm_state: 0 not tried, 1 mapped, 2+ refused (2 table, 3 L1 entry, 4 heap, 5 heap PA, 6 verify). */
++#define DX4K_RM_SEC    0x116u
++#define DX4K_RM_PG     0x7Du                            /* 0x1167D000 */
++#define DX4K_RM_PG2    0x48u                            /* 0x11648000: crop tables, 9 columns (areas 0..8) x u16 w, h */
++#define DX4K_RM_BYTES  0x4000u
++/* v34: rows of the crop tables (offset in page 0x11648000) whose column 7 (area 7 = stock 4K, still in the REAL LV
++ * ctx 0x4CC) gets the column the module hands the hooked readers: rows 0..4 live view <- column 5 (DX), rows 5..9
++ * full size <- column 0 (FX 16:9, the 1.49x area). Row 2 = LV crop 934 x 524, 5 = read 3748 x 2112, 7 = crop
++ * 3744 x 2106 (ends at row 2 + 3 + 2106 = 2111, where the band starts). */
++IMG_FN static u32 dx4k_rm_row(u32 r)      /* 0x6FC + 0x24 * k, k = 0..3, 5..10 (row 0x78C = 1920 x 1080 output skipped) */
++{
++    return 0x6FCu + 0x24u * (r < 4u ? r : r + 1u);
++}
++IMG_FN static u32 dx4k_rm_par(u32 va)
++{
++    u32 par;
++    __asm__ volatile ("mcr p15, 0, %1, c7, c8, 0\nisb\nmrc p15, 0, %0, c7, c4, 0" : "=r"(par) : "r"(va) : "memory");
++    return par;
++}
++IMG_FN static u32 dx4k_rm_small(u32 e, u32 pa)        /* section descriptor attributes -> small-page descriptor */
++{
++    return (pa & ~0xFFFu) | ((e >> 17) & 1u) << 11 | ((e >> 16) & 1u) << 10 | ((e >> 15) & 1u) << 9 |
++           ((e >> 12) & 7u) << 6 | ((e >> 10) & 3u) << 4 | (e & 0xCu) | 2u | ((e >> 4) & 1u);
++}
++IMG_FN static void dx4k_rm_clean(u32 a, u32 n)
++{
++    for (u32 p = a & ~31u; p < a + n; p += 32u) __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1" :: "r"(p) : "memory");
++    __asm__ volatile ("dsb sy" ::: "memory");
++}
++IMG_FN static void dx4k_rm_vals(dx4k_t *x, u32 want)  /* write the template values into our page copy */
++{
++    volatile u16 *t4 = (volatile u16 *)(x->rm_page + 0x8E0u), *t8 = (volatile u16 *)(x->rm_page + 0xD48u);
++    u32 h = want ? DX4K_ROWS : 2116u, w = want ? DX4K_W : 3768u, ox = want ? DX4K_X : 176u;
++    t4[0] = (u16)h; t4[2] = (u16)w; t4[3] = (u16)ox; t4[184] = (u16)(w / 4u); t4[185] = (u16)w;
++    t8[0] = (u16)h; t8[2] = (u16)w; t8[3] = (u16)ox;
++    dx4k_rm_clean(x->rm_page + 0x8E0u, 8u); dx4k_rm_clean(x->rm_page + 0xA50u, 4u); dx4k_rm_clean(x->rm_page + 0xD48u, 8u);
++    for (u32 r = 0; r < 10u; r++) {
++        volatile u32 *row = (volatile u32 *)(x->rm_page2 + dx4k_rm_row(r));
++        row[7] = want ? row[r < 5u ? 5u : 0u] : x->rm_c7[r];
++    }
++    dx4k_rm_clean(x->rm_page2 + 0x6FCu, 0x18Cu);
++    if (want) x->rm_sets++;
++}
++IMG_FN static void dx4k_rm_map(dx4k_t *x)
++{
++    u32 ttbcr, ttbr, cpsr;
++    __asm__ volatile ("mrc p15, 0, %0, c2, c0, 2\nmrc p15, 0, %1, c2, c0, 0" : "=r"(ttbcr), "=r"(ttbr));
++    u32 tb = ttbr & ~0x3FFFu, par = dx4k_rm_par(tb);
++    if ((ttbcr & 7u) || (par & 1u) || (par & ~0xFFFu) != tb) { x->rm_state = 2u; return; }
++    volatile u32 *t = (volatile u32 *)tb;
++    u32 e = t[DX4K_RM_SEC];
++    x->rm_l1_old = e;
++    if ((e & 0x40003u) != 2u || (e >> 20) != DX4K_RM_SEC) { x->rm_state = 3u; return; }   /* identity 1 MiB section */
++    if (!x->rm_buf) { x->rm_state = 4u; return; }
++    u32 page = (x->rm_buf + 0xFFFu) & ~0xFFFu, page2 = page + 0x1000u, l2 = page + 0x2000u;  /* l2: 1 KiB aligned */
++    if (l2 + 0x400u > x->rm_buf + DX4K_RM_BYTES) { x->rm_state = 4u; return; }
++    if ((dx4k_rm_par(page2) & ~0xFFEu) != page2) { x->rm_state = 5u; return; }
++    u32 pp = dx4k_rm_par(page), pl = dx4k_rm_par(l2), he = t[page >> 20];
++    if ((pp & 1u) || (pl & 1u) || (pp & ~0xFFFu) != page || (pl & ~0xFFFu) != (l2 & ~0xFFFu) ||
++        (he & 0x40003u) != 2u || (he >> 20) != (page >> 20)) { x->rm_state = 5u; x->rm_par = pp; return; }
++    for (u32 i = 0; i < 0x400u; i++) ((volatile u32 *)page)[i] = ((const volatile u32 *)0x1167D000u)[i];
++    for (u32 i = 0; i < 0x400u; i++) ((volatile u32 *)page2)[i] = ((const volatile u32 *)0x11648000u)[i];
++    x->rm_page = page; x->rm_page2 = page2;
++    for (u32 r = 0; r < 10u; r++) x->rm_c7[r] = *(volatile u32 *)(page2 + dx4k_rm_row(r) + 28u);
++    if (x->rm_c7[5] != (3748u | 2112u << 16) || x->rm_c7[7] != (3744u | 2106u << 16) || x->rm_c7[2] != (934u | 524u << 16)) {
++        x->rm_state = 3u; return;                    /* not the crop tables we know */
++    }
++    if (dx4k_tp_ok((volatile u16 *)(page + 0x8E0u), 1u) != 1u || dx4k_tp_ok((volatile u16 *)(page + 0xD48u), 0u) != 1u) {
++        x->rm_state = 3u; return;
++    }
++    volatile u32 *l2t = (volatile u32 *)l2;
++    for (u32 i = 0; i < 256u; i++)
++        l2t[i] = i == DX4K_RM_PG ? dx4k_rm_small(he, page) : i == DX4K_RM_PG2 ? dx4k_rm_small(he, page2) :
++                 dx4k_rm_small(e, (DX4K_RM_SEC << 20) | (i << 12));
++    dx4k_rm_clean(page, 0x2000u); dx4k_rm_clean(l2, 0x400u);
++    u32 nd = (l2 & ~0x3FFu) | (e & 0x1E0u) | ((e >> 19) & 1u) << 3 | 1u;                  /* domain, NS, type 01 */
++    x->rm_l1_new = nd;
++    __asm__ volatile ("mrs %0, cpsr\ncpsid if" : "=r"(cpsr) :: "memory");
++    t[DX4K_RM_SEC] = nd;
++    __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\ndsb sy\nmcr p15, 0, %1, c8, c3, 3\ndsb sy\nisb"
++                      :: "r"((u32)&t[DX4K_RM_SEC]), "r"(DX4K_RM_SEC << 20) : "memory");
++    u32 v1 = dx4k_rm_par(0x1167D8E0u), v2 = dx4k_rm_par(0x1164881Cu), v3 = dx4k_rm_par(0x1167C000u), v4 = dx4k_rm_par(0x11647000u);
++    u32 ok = !(v1 & 1u) && (v1 & ~0xFFFu) == page && !(v2 & 1u) && (v2 & ~0xFFFu) == page2 &&
++             !(v3 & 1u) && (v3 & ~0xFFFu) == 0x1167C000u && !(v4 & 1u) && (v4 & ~0xFFFu) == 0x11647000u &&
++             *(volatile u16 *)0x1167D8E0u == 2116u && *(volatile u32 *)(0x1164881Cu + 28u) == (3744u | 2106u << 16);
++    if (!ok) {
++        t[DX4K_RM_SEC] = e;
++        __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\ndsb sy\nmcr p15, 0, %1, c8, c3, 3\ndsb sy\nisb"
++                          :: "r"((u32)&t[DX4K_RM_SEC]), "r"(DX4K_RM_SEC << 20) : "memory");
++    }
++    __asm__ volatile ("msr cpsr_c, %0" :: "r"(cpsr) : "memory", "cc");
++    x->rm_par = v1;
++    x->rm_state = ok ? 1u : 6u;
++}
++IMG_FN static void dx4k_rm(dx4k_t *x, u32 want)
++{
++    if (!x->rm_state && want) dx4k_rm_map(x);
++    if (x->rm_state != 1u) { if (want) x->rm_err++; return; }
++    dx4k_rm_vals(x, want);
++}
++#endif
++
++#ifdef DX4K_BUFW
++/* v36 (E50, RWS10 seq 323 stock / 327 DX recording): a structure that exists only while recording, at 0xC236BB40 and
++ * 0xC236C11C (same address in three boots): 4 buffers 0x16E9000 apart, raw stride 0x17B0 = 6064 (= 4040 x 12 bit,
++ * already DX), WIDTH 0xEB8 = 3768 (stock), height 0x8E0 = 2272 (DX), halves 2020 x 1136 (DX). The faint lines end at
++ * buffer column ~3768. Width 4040 x 12 bit = 6060 bytes fits the 6064-byte stride, so no buffer grows. Patched from
++ * every hook call (hundreds per second while recording) and the 50 ms task, only on the exact pattern. */
++IMG_FN static void dx4k_bw(dx4k_t *x)
++{
++    volatile u32 *a = (volatile u32 *)0xC236C120u, *b = (volatile u32 *)0xC236BB54u;
++    if (!x->active) return;
++    if (a[0] == 0x17B0u && a[1] == 2u && (a[2] >> 28) == 8u && a[4] == DX4K_ROWS && a[6] == 0x1C00u) {
++        x->bw_seen |= 1u;
++        if (a[3] == 3768u) { a[3] = DX4K_W; x->bw_sets++; x->bw_last = *(volatile u32 *)CM_MS_CLOCK; }
++    }
++    if (b[0] == 0x17B00002u && b[2] == 0x1C00u && b[3] == 0x3000u && (b[-1] >> 28) == 8u) {
++        x->bw_seen |= 2u;
++        if (b[1] == 3768u) { b[1] = DX4K_W; x->bw_sets++; x->bw_last = *(volatile u32 *)CM_MS_CLOCK; }
++    }
++}
++#endif
++
++#ifdef DX4K_RAMEARLY
++/* v39 (E54): the lens-cap frame shows one processing stage limited to a 3768 x 2106 window = size record 13
++ * (0xC18DE20C: buffer 3768 x 2116, crop (12,5) 3744 x 2106), the only table in the firmware holding both. v27/v35/v38
++ * patched it only while DX was on (from kind 60) and the window stayed: it is probably read earlier. Now records 13
++ * (rec, 4K) and 8 (LV, 4K) hold the DX values from the first 50 ms tick after power-up and are never put back
++ * (stock 4K, i.e. DX not armed, is not supported by this test build). */
++IMG_FN static void dx4k_re(dx4k_t *x)
++{
++    volatile u32 *r13 = (volatile u32 *)0xC18DE20Cu, *r8 = (volatile u32 *)0xC18DE16Cu, *r7 = (volatile u32 *)0xC18DE14Cu;
++    u32 w = 0u;
++    if (r13[-2] == 3936u && r13[-1] == 2214u && r13[8] == 2012u && r13[9] == 1134u &&
++        r13[0] == 3768u && r13[1] == 2116u && r13[2] == 12u && r13[3] == 5u && r13[4] == 3744u && r13[5] == 2106u) {
++        r13[0] = DX4K_W; r13[1] = DX4K_ROWS; r13[2] = 6u; r13[3] = 4u;
++        r13[4] = DX4K_OUT_W; r13[5] = DX4K_OUT_H; r13[6] = DX4K_OUT_W; r13[7] = DX4K_OUT_H; w = 1u;
++    }
++    if (r7[0] == 988u && r7[1] == 562u && r7[4] == 984u && r7[5] == 552u &&
++        r8[0] == 942u && r8[1] == 528u && r8[2] == 4u && r8[3] == 2u && r8[4] == 934u && r8[5] == 524u) {
++        r8[0] = 988u; r8[1] = 562u; r8[2] = 0u; r8[3] = 2u; r8[4] = 984u; r8[5] = 552u; r8[6] = 984u; r8[7] = 552u; w = 1u;
++    }
++    if (w) {
++        __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\nmcr p15, 0, %1, c7, c10, 1\nmcr p15, 0, %2, c7, c10, 1\nmcr p15, 0, %3, c7, c10, 1\ndsb sy"
++                          :: "r"((u32)r13 & ~31u), "r"(((u32)r13 + 31u) & ~31u), "r"((u32)r8 & ~31u), "r"(((u32)r8 + 31u) & ~31u) : "memory");
++        if (!x->re_first) x->re_first = *(volatile u32 *)CM_MS_CLOCK | 1u;
++        x->re_sets++;
++    }
++}
++#endif
++
++#ifdef DX4K_REGW2
++/* v42 (E64): RWS14 stock (seq 444) vs DX (seq 453): in block 0x20068000 three registers keep stock geometry in DX:
++ * 0x2006BA0C = 2116 (next to 0x2006BA08 = 4120: sensor read size), 0x2006BE18 = 1884 (3768 / 2),
++ * 0x20069E70 = 942 << 16 | 3768. Everything around them follows DX (0x2006850C, 0x20069208.., 0x20069A08 stride).
++ * Write the DX values whenever they read stock while DX is on. */
++IMG_FN static void dx4k_r2(dx4k_t *x, volatile u32 *r, u32 k, u32 stock, u32 dx)
++{
++    u32 v = *r;
++    if (v == stock) { x->r2_v[k] = v; *r = dx; x->r2_n[k]++; x->r2_last = *(volatile u32 *)CM_MS_CLOCK; }
++    else if (v != dx) x->r2_v[k] = v | 0x80000000u;
++}
++IMG_FN static void dx4k_rw2(dx4k_t *x)
++{
++    if (!x->active) return;
++    dx4k_r2(x, (volatile u32 *)0x2006BA0Cu, 0u, 2116u, DX4K_ROWS);
++    dx4k_r2(x, (volatile u32 *)0x2006BE18u, 1u, 1884u, DX4K_W / 2u);
++    dx4k_r2(x, (volatile u32 *)0x20069E70u, 2u, 942u << 16 | 3768u, (DX4K_W / 4u) << 16 | DX4K_W);
++}
++#endif
++
++#ifdef DX4K_REGW
++/* v41 (E58): RWS12 (stock seq 414 vs DX seq 420): block 0x20202000 (and its copy at +0x800) is programmed by
++ * 0x10123918 from the per-frame recording structure (0xC236BB54: +0x40 = 2, +0x44 stride, +0x48 WIDTH, +0x50 0x1C00,
++ * +0x54..5C 0x3000 ...). With DX the stride follows (5664 -> 6064) but the width stays 3768 (ROM table 0x115AC920).
++ * Write the DX width straight into the two registers whenever they read 3768 while DX is on. */
++IMG_FN static void dx4k_rw(dx4k_t *x)
++{
++    volatile u32 *r0 = (volatile u32 *)0x20202048u, *r1 = (volatile u32 *)0x20202848u;
++    if (!x->active) return;
++    if (*r0 == 3768u && r0[-1] == 0x17B0u) { *r0 = DX4K_W; x->rw_sets++; x->rw_seen |= 1u; x->rw_last = *(volatile u32 *)CM_MS_CLOCK; }
++    if (*r1 == 3768u && r1[-1] == 0x17B0u) { *r1 = DX4K_W; x->rw_sets++; x->rw_seen |= 2u; x->rw_last = *(volatile u32 *)CM_MS_CLOCK; }
++}
++#endif
++
++IMG_FN static void dx4k_tg_store(volatile u16 *p, u32 v)
++{
++    *p = (u16)v;
++    __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\ndsb sy" :: "r"((u32)p & ~31u) : "memory");
++}
++/* Writes only after every neighbouring value matched the stock table, so a different blob is left alone. */
++IMG_FN static void dx4k_tg(dx4k_t *x, u32 want)
++{
++    u32 b = *(volatile u32 *)DX4K_BLOB_PTR;
++    if (b < 0xC8000000u || b > 0xC8F00000u || (b & 0xFFFu)) { x->tg_refused++; return; }
++    volatile u16 *r1 = (volatile u16 *)(b + DX4K_REC4K), *r2 = (volatile u16 *)(b + DX4K_REC4K2);
++    u32 rows = want ? DX4K_ROWS : 2116u, cur1 = r1[13], cur2 = r2[3];
++    if (r1[9] != 4168u || r1[10] != 4120u || r1[11] != 48u || r1[12] != 12u ||
++        r2[0] != 48u || r2[1] != 12u || r2[2] != 4120u || r2[4] != 600u ||
++        (cur1 != 2116u && cur1 != DX4K_ROWS) || (cur2 != 2116u && cur2 != DX4K_ROWS)) { x->tg_refused++; return; }
++#ifdef DX4K_SENWIN
++    /* v14: the sensor's own window. Type-1 record 4 of the sensor register tables (blob + 0xB9C30 + 4 * 256, sent by
++     * 0x1013A2A4 -> 0x101407B0 -> 0x101A4A3A over SPI 0xC18E6368) holds "81 00 11 d8 03 44 08 0a": write to sensor
++     * registers 0x0011.. = first row 984 (= image row 958 + 26 margin rows), row count 2116. DX: 916 / 2250 (centred:
++     * (4032 - 2250) / 2 + 26 = 917, even -> 916). */
++    volatile u8 *sw = (volatile u8 *)(b + DX4K_SENREC);
++    u32 s_first = sw[3] | (u32)sw[4] << 8, s_rows = sw[5] | (u32)sw[6] << 8;
++    if (sw[0] != 0x81u || sw[1] != 0u || sw[2] != 0x11u || sw[7] != 0x0Au ||
++        !((s_first == 984u && s_rows == 2116u) || (s_first == DX4K_SEN_FIRST && s_rows == DX4K_ROWS))) { x->tg_refused++; return; }
++#endif
++#ifdef DX4K_RAMTAB
++    /* v27 (E39, RWS5): RAM table 0xC18DE0F8.. (initial copy in the firmware at 0x121020D8) of records of four u32
++     * pairs (buffer w h, crop offset x y, crop w h, output w h): LV area 5 988x562 (0,2) 984x552, LV 4K 942x528 (4,2)
++     * 934x524, FX16:9 hi-q 4042x2274 (2,2) 4030x2266, DX 3952x2234 (4,4) 3936x2214, **4K 3768x2116 (12,5) 3744x2106**
++     * at 0xC18DE20C, FHD 2012x1134 ... With DX on it stays 3768x2116 / 3744x2106: the boundary of the faint lines
++     * (right) and of the band (bottom). Now the 4K record follows the DX geometry while active. */
++    volatile u32 *rt = (volatile u32 *)DX4K_RT_ADDR;
++    {
++        u32 is_st = rt[0] == 3768u && rt[1] == 2116u && rt[2] == 12u && rt[3] == 5u &&
++                    rt[4] == 3744u && rt[5] == 2106u && rt[6] == 3744u && rt[7] == 2106u;
++        u32 is_dx = rt[0] == DX4K_W && rt[1] == DX4K_ACT_H && rt[2] == DX4K_RT_OX && rt[3] == DX4K_RT_OY &&
++                    rt[4] == DX4K_OUT_W && rt[5] == DX4K_OUT_H && rt[6] == DX4K_OUT_W && rt[7] == DX4K_OUT_H;
++#ifdef DX4K_RAMLV
++        {   /* v35 (E49): LV record 8 (area 7 live view, 942x528 (4,2) 934x524) at 0xC18DE16C, picked by 0x100C2C46 from
++             * the REAL ctx (area 7, ctx[4] = 1). The LV strip on the right is 934 / 984 = 5.1 % wide. DX: copy record 7
++             * (area 5 live view 988x562 (0,2) 984x552) at 0xC18DE14C. */
++            volatile u32 *l8 = (volatile u32 *)0xC18DE16Cu, *l7 = (volatile u32 *)0xC18DE14Cu;
++            u32 l7ok = l7[0] == 988u && l7[1] == 562u && l7[2] == 0u && l7[3] == 2u && l7[4] == 984u && l7[5] == 552u && l7[6] == 984u && l7[7] == 552u;
++            u32 l8st = l8[0] == 942u && l8[1] == 528u && l8[2] == 4u && l8[3] == 2u && l8[4] == 934u && l8[5] == 524u && l8[6] == 934u && l8[7] == 524u;
++            u32 l8dx = l8[0] == 988u && l8[1] == 562u && l8[2] == 0u && l8[3] == 2u && l8[4] == 984u && l8[5] == 552u && l8[6] == 984u && l8[7] == 552u;
++            if (!l7ok || (!l8st && !l8dx)) { x->tg_refused++; return; }
++        }
++#endif
++        if (rt[-2] != 3936u || rt[-1] != 2214u || rt[8] != 2012u || rt[9] != 1134u || (!is_st && !is_dx)) {
++            x->tg_refused++; return;
++        }
++    }
++    {   /* the record must be writable RAM (ATS1CPW -> PAR, as pxs_translate) before the blob is touched either */
++        u32 saved, par, cpsr, mode;
++        __asm__ volatile ("mrs %0, cpsr" : "=r"(mode));
++        if ((mode & 31u) != 0x13u && (mode & 31u) != 0x1Fu) { x->tg_refused++; return; }
++        __asm__ volatile ("mrs %0, cpsr\ncpsid if" : "=r"(cpsr) :: "memory", "cc");
++        __asm__ volatile ("mrc p15, 0, %0, c7, c4, 0" : "=r"(saved));
++        __asm__ volatile ("mcr p15, 0, %0, c7, c8, 1" :: "r"((u32)rt) : "memory");
++        __asm__ volatile ("isb\nmrc p15, 0, %0, c7, c4, 0" : "=r"(par) :: "memory");
++        __asm__ volatile ("mcr p15, 0, %0, c7, c4, 0\nisb\nmsr cpsr_c, %1" :: "r"(saved), "r"(cpsr) : "memory", "cc");
++        if (par & 1u) { x->tg_refused++; return; }
++    }
++#endif
++#ifdef DX4K_GAINTAB
++    volatile u16 *gt = (volatile u16 *)(b + DX4K_GTREC);
++    {
++        u32 g = gt[2];
++        if (gt[0] != 16384u || gt[1] != 16384u || gt[4] != 1u || gt[5] != 1u || gt[6] != 0u || gt[16] != 0u ||
++            gt[18] != 12u || gt[3] != g || gt[15] != g || gt[17] != g || (g != 2104u && g != DX4K_ROWS - 12u)) {
++            x->tg_refused++; return;
++        }
++    }
++#endif
++#ifdef DX4K_WINTAB
++    volatile u16 *wt = (volatile u16 *)(b + DX4K_WINREC);
++    if (wt[0] != 4120u || wt[3] != 0u || wt[4] != 2012u || wt[-4] != 6040u ||
++        !((wt[1] == 958u && wt[2] == 2116u) || (wt[1] == DX4K_SEN_FIRST - 26u && wt[2] == DX4K_ROWS))) { x->tg_refused++; return; }
++#endif
++    if (cur1 != rows) dx4k_tg_store(&r1[13], rows);
++    if (cur2 != rows) dx4k_tg_store(&r2[3], rows);
++#ifdef DX4K_RAMTAB
++    {
++        rt[0] = want ? DX4K_W : 3768u;      rt[1] = want ? DX4K_ACT_H : 2116u;
++        rt[2] = want ? DX4K_RT_OX : 12u;    rt[3] = want ? DX4K_RT_OY : 5u;
++        rt[4] = want ? DX4K_OUT_W : 3744u;  rt[5] = want ? DX4K_OUT_H : 2106u;
++        rt[6] = want ? DX4K_OUT_W : 3744u;  rt[7] = want ? DX4K_OUT_H : 2106u;
++        __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\nmcr p15, 0, %1, c7, c10, 1\ndsb sy"
++                          :: "r"((u32)rt & ~31u), "r"(((u32)rt + 31u) & ~31u) : "memory");
++    }
++#ifdef DX4K_RAMLV
++    {
++        volatile u32 *l8 = (volatile u32 *)0xC18DE16Cu;
++        l8[0] = want ? 988u : 942u; l8[1] = want ? 562u : 528u; l8[2] = want ? 0u : 4u;   l8[3] = 2u;
++        l8[4] = want ? 984u : 934u; l8[5] = want ? 552u : 524u; l8[6] = want ? 984u : 934u; l8[7] = want ? 552u : 524u;
++        __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\nmcr p15, 0, %1, c7, c10, 1\ndsb sy"
++                          :: "r"((u32)l8 & ~31u), "r"(((u32)l8 + 31u) & ~31u) : "memory");
++    }
++#endif
++#endif
++#ifdef DX4K_GAINTAB
++    {
++        u32 g = want ? DX4K_ROWS - 12u : 2104u;
++        if (gt[2] != g) { dx4k_tg_store(&gt[2], g); dx4k_tg_store(&gt[3], g); dx4k_tg_store(&gt[15], g); dx4k_tg_store(&gt[17], g); }
++    }
++#endif
++#ifdef DX4K_WINTAB
++    {
++        u32 y0 = want ? DX4K_SEN_FIRST - 26u : 958u;
++        if (wt[1] != y0) dx4k_tg_store(&wt[1], y0);
++        if (wt[2] != rows) dx4k_tg_store(&wt[2], rows);
++    }
++#endif
++#ifdef DX4K_SENWIN
++    {
++        u32 f = want ? DX4K_SEN_FIRST : 984u;
++        if (s_first != f || s_rows != rows) {
++            sw[3] = (u8)f; sw[4] = (u8)(f >> 8); sw[5] = (u8)rows; sw[6] = (u8)(rows >> 8);
++            __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\ndsb sy" :: "r"((u32)sw & ~31u) : "memory");
++        }
++    }
++#endif
++#ifdef DX4K_ROMTPL
++    dx4k_tp(x, want);
++#endif
++#ifdef DX4K_REMAP
++    dx4k_rm(x, want);
++#endif
++    if (want && x->tg_state != 1u) x->tg_sets++;
++    if (!want && x->tg_state == 1u) x->tg_restores++;
++    x->tg_state = want ? 1u : 2u;
++}
++#endif
++
++#ifdef DX4K_ONE2ONE
++/* v19 (2026-12-19): 1:1 test. E26: the coloured lines repeat every 1 / (H / 2160 - 1) output rows (v15 2250 -> 24.6,
++ * v17/v18 2214 -> 39), i.e. they come from the slight vertical downscale to 2160. Area-5 crop of the full-size
++ * video tables (0x10145354 / ELBY, ctx 0x4CD = 2, ctx[4] = 0): crop 0x1164881C col 5 = 3936 x 2214, offsets
++ * 0x116487F8 + 0x11648840 col 5 = (6 + 2, 8 + 2). v19 sets the crop to 3840 x 2160 (no scaling, 6016 / 3840 =
++ * 1.567x) and centres it: second offset (2 + 48, 2 + 28). Column 5 of these tables is never used by stock firmware
++ * in video (only through our area-5 ctx copy). The tables sit in the loaded firmware image: before any write the
++ * MMU is asked (ATS1CPW -> PAR) whether a privileged write would fault; if it would, nothing is written. */
++#define DX4K_T_CROP   0x1164881Cu
++#define DX4K_T_OFF2   0x11648840u
++IMG_FN static u32 dx4k_par_w(u32 va)                   /* = pxs_popup.inc pxs_translate (+ mode / MMU checks) */
++{
++    u32 saved, cpsr, par, sctlr, ttbcr;
++    __asm__ volatile ("mrs %0, cpsr" : "=r"(cpsr));
++    if ((cpsr & 31u) != 0x13u && (cpsr & 31u) != 0x1Fu) return 0xFFFFFF01u;     /* not SVC / SYS: report a fault */
++    __asm__ volatile ("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
++    __asm__ volatile ("mrc p15, 0, %0, c2, c0, 2" : "=r"(ttbcr));
++    if (!(sctlr & 1u) || (ttbcr & 0x80000000u)) return 0xFFFFFE01u;            /* MMU off / long descriptors */
++    __asm__ volatile ("mrs %0, cpsr\ncpsid if" : "=r"(cpsr) :: "memory", "cc");
++    __asm__ volatile ("mrc p15, 0, %0, c7, c4, 0" : "=r"(saved));
++    __asm__ volatile ("mcr p15, 0, %0, c7, c8, 1" :: "r"(va) : "memory");
++    __asm__ volatile ("isb\nmrc p15, 0, %0, c7, c4, 0" : "=r"(par) :: "memory");
++    __asm__ volatile ("mcr p15, 0, %0, c7, c4, 0\nisb\nmsr cpsr_c, %1"
++                      :: "r"(saved), "r"(cpsr) : "memory", "cc");
++    return par;
++}
++IMG_FN static void dx4k_o2o(dx4k_t *x, u32 want)
++{
++    volatile u16 *c = (volatile u16 *)(DX4K_T_CROP + 5u * 4u), *o = (volatile u16 *)(DX4K_T_OFF2 + 5u * 4u);
++    u32 st = (c[0] == 3936u && c[1] == 2214u && o[0] == 2u && o[1] == 2u) ? 2u :
++             (c[0] == 3840u && c[1] == 2160u && o[0] == 50u && o[1] == 30u) ? 1u : 0u;
++    if (!st) { x->o2o_refused++; x->o2o_state = 4u; return; }          /* not the expected table: leave it */
++    if ((want ? 1u : 2u) == st) { x->o2o_state = st; return; }        /* already as wanted */
++    u32 p1 = dx4k_par_w((u32)c), p2 = dx4k_par_w((u32)o);
++    x->o2o_par = p1;
++    if ((p1 | p2) & 1u) { x->o2o_refused++; x->o2o_state = 3u; return; }  /* the MMU says a write would fault */
++    if (want) { c[0] = 3840u; c[1] = 2160u; o[0] = 50u; o[1] = 30u; x->o2o_sets++; }
++    else      { c[0] = 3936u; c[1] = 2214u; o[0] = 2u;  o[1] = 2u; }
++    __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\n\tmcr p15, 0, %1, c7, c10, 1\n\tdsb sy"
++                      :: "r"((u32)c & ~31u), "r"((u32)o & ~31u) : "memory");
++    x->o2o_state = want ? 1u : 2u;
++}
++#endif
++
++#ifdef DX4K_EVLOG
++/* v47 (E78): to arm the DX without the 1080p -> 4K24 change, find which normal actions make the firmware copy the
++ * settings again (kind 60) and re-enter the movie mode. Timeline of events into rs_buf (RWS h[1] = 20): s[0] 'EV20',
++ * s[1] events, then 4 words per event from s[16]: ms, a, b, c. Only changes are logged (61-66/69 when their key changes). */
++IMG_FN static void dx4k_ev(cm_t *c, dx4k_t *x, u32 a, u32 b, u32 cc)
++{
++    volatile u32 *s = (BTP(c) && BTP(c)->rs_buf) ? (volatile u32 *)BTP(c)->rs_buf : 0;
++    if (!s) return;
++    if (s[0] != 0x30325645u) { for (u32 i = 1u; i < 0x3000u; i++) s[i] = 0u; s[0] = 0x30325645u; }
++    u32 n = x->ev_n;
++    if (n >= 760u) return;                       /* keep the first 760 events (boot and the gestures) */
++    x->ev_n = n + 1u;
++    volatile u32 *e = s + 16u + n * 4u;
++    e[0] = *(volatile u32 *)CM_MS_CLOCK; e[1] = a; e[2] = b; e[3] = cc;
++    s[1] = n + 1u;
++    if (!BTP(c)->rs_t) { BTP(c)->rs_t = e[0] | 1u; BTP(c)->rs_act = x->active; }
++}
++IMG_FN static void dx4k_evk(cm_t *c, dx4k_t *x, u32 kind, const u32 *r)
++{
++    u32 key = 0u, extra = 0u;
++    if (kind >= 61u && kind <= 64u) key = r[14];          /* v47b: mode only (r3 changes every frame) */
++    else if (kind == 65u || kind == 66u || kind == 68u) key = (r[14] >= RAM_LO && r[14] < RAM_HI) ? *(volatile u8 *)r[14] | (u32)*(volatile u8 *)(r[14] + 1u) << 8 : 0xFFFFu;
++    else if (kind == 69u || kind == 70u) {
++        u32 ctx = kind == 69u ? r[14] : r[15];
++        if (ctx >= RAM_LO && ctx < RAM_HI - 0x600u)
++            key = *(volatile u8 *)ctx | (u32)*(volatile u8 *)(ctx + 4u) << 8 | (u32)*(volatile u8 *)(ctx + 0x4CCu) << 16 |
++                  (u32)*(volatile u8 *)(ctx + 0x4CDu) << 24;
++        extra = ctx;
++    } else if (kind == 67u || kind == 71u) key = r[14] & 0xFFFFu;
++    else return;
++    u32 k = kind - 60u;
++    if (x->ev_last[k] == (key | 0x80000000u)) return;
++    x->ev_last[k] = key | 0x80000000u;
++    dx4k_ev(c, x, kind | x->active << 8 | x->armed << 9, key, extra);
++}
++#endif
++#ifdef DX4K_REALAREA
++#define DX4K_CFG_AREA_OK(x, a) ((a) == 7u || ((x)->ra_on && (a) == DX4K_AREA_REC))
++#else
++#define DX4K_CFG_AREA_OK(x, a) ((a) == 7u)
++#endif
++#ifdef DX4K_A7HOOK
++IMG_FN static void a7c_sync(dx4k_t *x);
++#endif
++IMG_FN static void dx4k_apply(cm_t *c, u32 kind, u32 *r)
++{
++    if (!c || !r || !BTP(c) || !BTP(c)->dx4k_mem) return;
++    dx4k_t *x = (dx4k_t *)BTP(c)->dx4k_mem;
++    u32 m8 = r[14] == 8u;
++    const u16 *ra = m8 ? x->rec_a8 : x->rec_a4, *rb = m8 ? x->rec_b8 : x->rec_b4;
++#ifdef DX4K_EVLOG
++    if (kind != 60u) dx4k_evk(c, x, kind, r);
++    else if (r[15] >= RAM_LO + 0x4CCu && r[15] < RAM_HI - 8u) {     /* v47b: settings copy (every frame): only changes */
++        volatile u8 *d = (volatile u8 *)r[15];
++        u32 key = d[0] | (u32)d[1] << 8 | (u32)d[2] << 16 | (u32)d[-0x4CC] << 24;
++        u32 ex = r[4] | (u32)d[3] << 8 | (u32)d[4] << 16 | (u32)d[5] << 24;
++        if (x->ev_last[0] != key || x->ev_last[11] != (ex | 0x1u) || x->ev_last[12] != (x->active | x->armed << 1 | 4u)) {
++            x->ev_last[0] = key; x->ev_last[11] = ex | 0x1u; x->ev_last[12] = x->active | x->armed << 1 | 4u;
++            dx4k_ev(c, x, 60u | x->active << 8 | x->armed << 9, key, ex);
++        }
++    }
++#endif
++#ifdef DX4K_A7HOOK
++    if (x->a7_state == 1u) a7c_sync(x);               /* v43: once per core, drop stale data lines of the patch */
++#endif
++#ifdef DX4K_ROMTPL
++    if (x->tp_state == 2u) dx4k_tp_sync(x);          /* v32: this core drops any stale copy of the templates */
++#endif
++#ifdef DX4K_REGSNAP
++    if (kind >= 61u && kind <= 64u && m8 && !BTP(c)->rs_m8) BTP(c)->rs_m8 = *(volatile u32 *)CM_MS_CLOCK | 1u;
++#endif
++#ifdef DX4K_BUFW
++    dx4k_bw(x);
++#endif
++#ifdef DX4K_REGW
++    dx4k_rw(x);
++#endif
++#ifdef DX4K_REGW2
++    dx4k_rw2(x);
++#endif
++#ifdef DX4K_AUTOARM
++    if (kind >= 61u && kind <= 64u && r[14] == 3u && x->aa_state == 1u && !x->aa_m3) {
++        x->aa_m3 = 1u; x->aa_ms_m3 = *(volatile u32 *)CM_MS_CLOCK | 1u;
++    }
++#endif
++#ifdef DX4K_REALAREA
++    /* v46 (E75): the real ctx keeps area 7 (writing 5 at the mode change broke the movie path, E8). Here only from
++     * the first mode-8 call (recording start) to the next mode-4 call, and only area 7 -> DX4K_AREA_REC (0), 4K. */
++    if (kind >= 61u && kind <= 64u && x->ra_ctx) {
++        volatile u8 *ra = (volatile u8 *)x->ra_ctx;
++        if (x->active && m8 && !x->ra_on && ra[0x4CC] == 7u && ra[0x4CD] == 2u && ra[0] == 1u) {
++            ra[0x4CC] = (u8)DX4K_AREA_REC; x->ra_on = 1u; x->ra_sets++; x->ra_ms = *(volatile u32 *)CM_MS_CLOCK | 1u;
++        } else if (x->ra_on && (!m8 || !x->active)) {
++            if (ra[0x4CC] == (u8)DX4K_AREA_REC) { ra[0x4CC] = 7u; x->ra_restores++; } else x->ra_bad++;
++            x->ra_on = 0u;
++        }
++    }
++#endif
++    if (x->active && !x->m8_start) {
++        u32 is8 = (kind >= 61u && kind <= 64u) ? m8 :
++                  (kind == 65u || kind == 68u) ? (r[14] && *(volatile u8 *)r[14] == 8u) : 0u;
++        if (is8) x->m8_start = *(volatile u32 *)CM_MS_CLOCK | 1u;   /* (65 = capture size cfg: fixed in v9 below) */
++    }
++    switch (kind) {
++    case 60: {                                          /* dst = ctx + 0x4CC */
++        volatile u8 *dst = (volatile u8 *)r[15];
++        if (!dst || r[4] != 1u) return;
++        /* v7: the caller (0x1019202A) passes ctx + 0x4CC; ctx[0] = 1 in movie mode, 0 in photo mode. v1-v6 also
++         * switched in photo mode (the movie settings are copied there too): E7 logs showed photo LV mode 3 sub 5. */
++        /* v8: detect only, never write. E8 (v7 logs): writing area 5 here made the LV manager leave the movie
++         * pipeline (ctx[0] 1 -> 0, front-end mode 4 -> 3 = photo live view), which is why recording hung.
++         * The real ctx keeps area 7; only the functions that size the picture see DX (kinds 61-70 below). */
++#ifdef DX4K_ARM
++        /* v20 (E27, v19 logs): powered on with 4K24 already selected, the module starts after the first settings copy
++         * and the mode entry: kind 69 never got the DX ctx (n69 = 0 in all four boots) while 61-68 / 70 switched
++         * mid-stream -> green recording (all-zero frames), frozen live view, one hang at boot. Now DX only switches
++         * on after a 4K24 settings copy that follows a non-4K24 one seen by the module (a real mode change). */
++        {
++            u32 is4k24 = (dst[1] == 2u && dst[2] == 6u && dst[0] == 7u) ? 1u : 0u;
++#ifdef DX4K_AUTOARM
++            /* v48 (E82): powered on in 4K24 the module never sees a non-4K24 copy, so it never arms (v20 rule). The
++             * photo -> movie switch works (v47b): a photo copy (area 0) sends the LV manager to mode 3, then the next
++             * 4K24 copy, BEFORE the mode-4 re-init (with kind 69), arms and switches on the DX. Do the same once,
++             * 1.5 s after the module is up: this copy (already done by the firmware, the copy runs every frame) shows
++             * area 0 until the manager reaches mode 3 (E8: it does), then stop: the next real 4K24 copy arms the DX.
++             * No mode 3 within 1.5 s -> give up and stay stock. Only once per power-on, only if not armed yet. */
++            if (is4k24 && !x->armed) {
++                u32 now = *(volatile u32 *)CM_MS_CLOCK;
++                if (x->aa_state == 0u && x->ticks >= 30u) { x->aa_state = 1u; x->aa_t0 = now | 1u; x->aa_m3 = 0u; }
++                if (x->aa_state == 1u) {
++                    if (x->aa_m3) { x->aa_state = 2u; x->armed = 1u; x->aa_ms_on = now | 1u; }
++                    else if ((s32)(now - x->aa_t0) > 1500) x->aa_state = 3u;
++                    else { dst[0] = 0u; x->aa_fakes++; x->active = 0u; is4k24 = 2u; }
++                }
++            }
++            if (is4k24 == 2u) {
++#ifdef DX4K_TG2250
++                dx4k_tg(x, 0u);
++#endif
++                return;
++            }
++#endif
++            if (!is4k24) x->armed = 1u;
++            x->active = (is4k24 && x->armed) ? 1u : 0u;
++        }
++#else
++        x->active = (dst[1] == 2u && dst[2] == 6u && dst[0] == 7u) ? 1u : 0u;
++#endif
++#ifdef DX4K_REALAREA
++        if (!x->active && x->ra_on && x->ra_ctx) {
++            volatile u8 *ra = (volatile u8 *)x->ra_ctx;
++            if (ra[0x4CC] == (u8)DX4K_AREA_REC) { ra[0x4CC] = 7u; x->ra_restores++; } else x->ra_bad++;
++            x->ra_on = 0u;
++        }
++#endif
++#ifdef DX4K_TG2250
++        dx4k_tg(x, x->active);                          /* v12: before the mode is applied */
++        if (x->active && x->tg_state != 1u) x->active = 0u;   /* table not as expected: stay stock */
++#ifdef DX4K_ONE2ONE
++        dx4k_o2o(x, x->active);                         /* v19: 1:1 crop (only if the MMU allows the write) */
++#endif
++#endif
++        return;
++    }
++    case 61: case 62:                                   /* record pointer for (mode, sub) */
++        if (x->active && (r[14] == 4u || m8) && r[2]) {
++            r[2] = (u32)(kind == 61u ? ra : rb);
++            if (kind == 61u) x->n61++; else x->n62++;
++            if (m8) x->n8++;
++        }
++        return;
++    case 63:                                            /* 0x100F9810: out = (A[3], A[1]) */
++        if (x->active && (r[14] == 4u || m8) && r[3] == 1u && r[16]) {
++            dx4k_put_hh(r[16], ra[3], ra[1]); x->n63++; if (m8) x->n8++;
++        }
++        return;
++    case 64:                                            /* 0x100F947E: out = (B[0x1A], B[0] ? B[0x6C] : B[0x16]) */
++        if (x->active && (r[14] == 4u || m8) && r[3] == 1u && r[16]) {
++            dx4k_put_hh(r[16], rb[0x1A / 2], rb[0] ? rb[0x6C / 2] : rb[0x16 / 2]);
++            x->n64++; if (m8) x->n8++;
++        }
++        return;
++    case 65: {                                          /* v9: kind 65 = 0x101BBC06(cfg, size, offset) (v1-v8 had 66) */
++        volatile u8 *cfg = (volatile u8 *)r[14];
++        if (x->active && cfg && (cfg[0] == 4u || cfg[0] == 8u) && DX4K_CFG_AREA_OK(x, cfg[1]) && r[15] && r[16]) {
++#ifdef DX4K_ROWS2116
++#ifdef DX4K_TG2250
++            if (x->tg_state == 1u) dx4k_put_hh(r[15], 4120u, DX4K_CAP_H);   /* v12: stock width, 2250 rows */
++#endif
++            dx4k_put_hh(r[16], DX4K_X, 0u);              /* v10: stock capture size, crop offset only */
++#else
++#ifdef DX4K_TG2250
++            dx4k_put_hh(r[15], 4120u, DX4K_CAP_H);        /* v13: the sensor line stays 4120 wide */
++            dx4k_put_hh(r[16], DX4K_X, cfg[0] == 8u ? 8u : 0u);
++#else
++            dx4k_put_hh(r[15], DX4K_CAP_W, DX4K_CAP_H);
++            dx4k_put_hh(r[16], 0u, cfg[0] == 8u ? 8u : 0u);
++#endif
++#endif
++            x->n66++; if (cfg[0] == 8u) x->n8++;
++        }
++        return;
++    }
++    case 66: {                                          /* v9: kind 66 = 0x1014445E(out, ctx, ..) buffer plan (v8 had 65) */
++        volatile u16 *o = (volatile u16 *)r[14];        /* stock area 7: {2, 5664, 3768, 2116, 3768, 2116} */
++        if (!x->active || !o || ((u32)o & 1u)) return;  /* area 5 (emulated): {2, 5936, 3952, 2234, ...} */
++        if (o[1] == 5664u && o[2] == 3768u && o[3] == 2116u) {
++            o[1] = DX4K_PITCH(DX4K_W); o[2] = DX4K_W; o[3] = DX4K_ACT_H; o[4] = DX4K_W; o[5] = DX4K_ACT_H; x->n65++;
++        } else if (o[1] == 1424u && o[2] == 942u && o[3] == 528u) {         /* LV: area 5 = {2, 1488, 988, 562} */
++            o[1] = DX4K_PITCH(DX4K_LV_W); o[2] = DX4K_LV_W; o[3] = DX4K_LV_H; o[4] = DX4K_LV_W; o[5] = DX4K_LV_H; x->n65++;
++        }
++        return;
++    }
++    case 69: case 70: {                                 /* v8 pre hooks: hand a ctx copy with area 5 */
++        u32 ctx = kind == 69u ? r[14] : r[15];          /* 0x10145354(ctx, ..) / 0x101460F2(desc, info = ctx, ..) */
++        if (kind == 69u && ctx) x->lv_movie = *(volatile u8 *)ctx == 1u;
++#ifdef DX4K_REALAREA
++        if (kind == 69u && ctx >= RAM_LO && ctx < RAM_HI - 0x600u && *(volatile u8 *)ctx == 1u &&
++            *(volatile u8 *)(ctx + 0x4CDu) == 2u &&
++            (*(volatile u8 *)(ctx + 0x4CCu) == 7u || (x->ra_on && *(volatile u8 *)(ctx + 0x4CCu) == DX4K_AREA_REC)))
++            x->ra_ctx = ctx;
++#endif
++#if defined(DX4K_ROWS2116) && !defined(DX4K_CROP5)
++        return;                                         /* v10: keep the stock 4K live-view tables */
++#endif
++#ifdef DX4K_REALAREA
++        /* v46: while the real ctx carries area 0 (recording) the live view still gets its area-5 copy */
++        if (!x->active || !ctx || !x->ctx_copy || *(volatile u8 *)(ctx + 0x4CDu) != 2u || *(volatile u8 *)ctx != 1u ||
++            !(*(volatile u8 *)(ctx + 0x4CCu) == 7u || (x->ra_on && *(volatile u8 *)(ctx + 0x4CCu) == DX4K_AREA_REC)))
++            return;
++#else
++        if (!x->active || !ctx || !x->ctx_copy || *(volatile u8 *)(ctx + 0x4CCu) != 7u ||
++            *(volatile u8 *)(ctx + 0x4CDu) != 2u || *(volatile u8 *)ctx != 1u) return;
++#endif
++        volatile u32 *src = (volatile u32 *)ctx, *dst = (volatile u32 *)x->ctx_copy;
++        for (u32 i = 0; i < DX4K_CTX_BYTES / 4u; ++i) dst[i] = src[i];
++#ifdef DX4K_AREA_REC
++        /* v21: ctx[4] = 0 -> full-size crop (0x10145354 / ELBY read the 0x116487D4 group), else the live-view group.
++         * Area 0 of the full-size group = read / crop 4030 x 2266 (6016 / 4030 = 1.49x); the live view stays on area
++         * 5 (984 x 552, its buffer is only W / 4 wide). */
++        ((volatile u8 *)dst)[0x4CC] = dst[1] == 0u ? DX4K_AREA_REC : 5u;
++#else
++        ((volatile u8 *)dst)[0x4CC] = 5u;
++#endif
++        r[3] = x->ctx_copy;
++        if (kind == 69u) x->n69++; else x->n70++;
++        return;
++    }
++    case 68: {                                          /* v3: 0x101BBCF6(cfg, out): output crop for the scaler */
++        volatile u8 *cfg = (volatile u8 *)r[14];        /* stock area 7: mode 8 3744 x 2106, mode 4 934 x 524 */
++        if (x->active && cfg && (cfg[0] == 4u || cfg[0] == 8u) && DX4K_CFG_AREA_OK(x, cfg[1]) && r[15]) {
++#ifdef DX4K_ONE2ONE
++            if (cfg[0] == 8u && x->o2o_state == 1u) dx4k_put_hh(r[15], 3840u, 2160u);   /* v19: 1:1 */
++            else
++#endif
++            if (cfg[0] == 8u) dx4k_put_hh(r[15], DX4K_OUT_W, DX4K_OUT_H);
++            else              dx4k_put_hh(r[15], DX4K_LVO_W, DX4K_LVO_H);
++#ifdef DX4K_RET68
++            /* v25 (E36): 0x101BBCF6 also RETURNS the output height (r[3] for kinds 63-68): stock mode 8 2106,
++             * mode 4 524, and the caller (0x101bbeed) uses it. Left stock, the picture rows past 2106 (input) got a
++             * bad colour correction: the band of lines at the bottom (output rows > 2106 / scale) in v20 / v24. */
++            r[3] = cfg[0] == 8u ? DX4K_OUT_H : DX4K_LVO_H;
++#endif
++            x->n68++;
++        }
++        return;
++    }
++    default: return;
++    }
++}
++
++/* "DX" badge, drawn with Live Photo's OSD rectangle helpers from the VUI_K_CLEAR hook (OSD target only) */
++IMG_FN static u32 dx4k_glyph(u32 ch, u32 col)   /* 5x7 columns, bit 0 = top; same packing as lp_pop_glyph */
++{
++    u32 lo = 0u, hi = 0u;
++    if (ch == 'D') { lo = 0x2241417Fu; hi = 0x1Cu; }
++    if (ch == 'X') { lo = 0x14081463u; hi = 0x63u; }
++    return col < 4u ? (lo >> (8u * col)) & 0x7Fu : hi;
++}
++
++#define DX4K_BX 330
++#define DX4K_BY 40
++#define DX4K_BW 60
++#define DX4K_BH 36
++IMG_FN static void dx4k_badge(cm_t *c)
++{
++    if (!c || c->vui_drawing || !BTP(c) || !BTP(c)->dx4k_mem) return;
++    dx4k_t *x = (dx4k_t *)BTP(c)->dx4k_mem;
++    u32 now = *(const volatile u32 *)CM_MS_CLOCK;
++    u32 ori = c->vui_t_ori;
++    if (ori > 2u) ori = 0u;
++    if (x->badge && (!x->active || !x->lv_movie || ((x->badge >> 8) & 3u) != ori)) {
++        s94_rect(c, (x->badge >> 8) & 3u, LP_OSD_CLEAR_FN, DX4K_BX, DX4K_BY, DX4K_BW, DX4K_BH, 0u);
++        x->badge = 0u;
++    }
++    if (!x->active || !x->lv_movie) return;
++    if (x->badge && (now - x->badge_ms) < 250u) return;
++    x->badge = 1u | ori << 8; x->badge_ms = now;
++    s94_rect(c, ori, LP_OSD_RECT_FN, DX4K_BX, DX4K_BY, DX4K_BW, DX4K_BH, 0x000000D4u);
++    s94_rect(c, ori, LP_OSD_RECT_FN, DX4K_BX, DX4K_BY, DX4K_BW, 2, 0xFFAA00FFu);
++    s94_rect(c, ori, LP_OSD_RECT_FN, DX4K_BX, DX4K_BY + DX4K_BH - 2, DX4K_BW, 2, 0xFFAA00FFu);
++    s94_rect(c, ori, LP_OSD_RECT_FN, DX4K_BX, DX4K_BY, 2, DX4K_BH, 0xFFAA00FFu);
++    s94_rect(c, ori, LP_OSD_RECT_FN, DX4K_BX + DX4K_BW - 2, DX4K_BY, 2, DX4K_BH, 0xFFAA00FFu);
++    for (u32 k = 0u; k < 2u; ++k)
++        for (u32 col_i = 0u; col_i < 5u; ++col_i) {
++            u32 bits = dx4k_glyph(k ? 'X' : 'D', col_i);
++            for (u32 row = 0u; row < 7u; ++row)
++                if ((bits >> row) & 1u)
++                    s94_rect(c, ori, LP_OSD_RECT_FN, DX4K_BX + 12 + (int)(k * 6u + col_i) * 3, DX4K_BY + 8 + (int)row * 3, 3, 3, 0xFFFFFFFFu);
++        }
++}
++
++/* v6: module task (burst_task, 50 ms). v5 saved only after a mode-8 call and wrote nothing on the camera, so either
++ * recording never reached mode 8, or this task / the card was blocked. v6 saves the DIAG record every 5 s while the
++ * DX switch is (or was in the last 30 s) active, at most 8 times per power-up: one or more saves before pressing
++ * record show the mechanism works; saves after the press show the task and the card still run, and the per-kind
++ * call counters of successive saves show which camera paths stopped. */
++#ifdef DX4K_PDAREA
++/* v28 (RWS7, seq 243 stock / 248 DX): with DX on, these 4120 x 2116 sizes stay stock while the AF rectangles next to
++ * them are already centred on 2272 rows (y 906 -> 984 = 1136 - 152). Hypothesis: the phase-detect pixel correction
++ * covers only 2116 rows, so the rows below that keep uncorrected AF pixels (bottom band). Slot k: address of the
++ * rows field (the width 4120 sits right before it); 0..3 = AF config, 4..19 = 8 per-frame records x 2 pairs. */
++IMG_FN static u32 dx4k_pd_slot(u32 k, u32 *wide)
++{
++    *wide = k == 0u || k == 2u || k == 3u;
++    if (k == 0u) return 0xC259FE9Cu;
++    if (k == 1u) return 0xC26657C8u;
++    if (k == 2u) return 0xC1884BBCu;
++    if (k == 3u) return 0xC1884BF8u;
++    if (k < 12u) return 0xC2172F9Au + (k - 4u) * 0xD10u;
++    return 0xC2172F9Eu + (k - 12u) * 0xD10u;
++}
++
++IMG_FN static void dx4k_pd(dx4k_t *x)
++{
++    u32 k;
++    for (k = 0u; k < 20u; k++) {
++        u32 wide, a = dx4k_pd_slot(k, &wide), w, h, bit = 1u << k;
++        if (wide) { w = *(volatile u32 *)(a - 4u); h = *(volatile u32 *)a; }
++        else      { w = *(volatile u16 *)(a - 2u); h = *(volatile u16 *)a; }
++        if (w != 4120u) continue;
++        if (h == 2116u || h == DX4K_ROWS) x->pd_seen |= bit;
++        if (x->active && h == 2116u) {
++            if (wide) *(volatile u32 *)a = DX4K_ROWS; else *(volatile u16 *)a = (u16)DX4K_ROWS;
++            x->pd_mask |= bit; x->pd_writes++;
++        } else if (!x->active && (x->pd_mask & bit) && h == DX4K_ROWS) {
++            if (wide) *(volatile u32 *)a = 2116u; else *(volatile u16 *)a = 2116u;
++            x->pd_mask &= ~bit; x->pd_restores++;
++        }
++    }
++}
++#endif
++
++#ifdef DX4K_KLOG
++/* v45 (E72): kinds 19..28 are C125 pre-hooks on the firmware's crop/size helpers (aspect_fw.inc): 20 offset
++ * 0x1020933E, 21 trim 0x10143032, 22 / 24 preview selectors, 28 live-view / preview size queries (dispatched by lr).
++ * Some take the image area and may be what still uses area 7 while recording DX. Log, per kind: calls (stock / DX,
++ * and during a recording), the callers (lr) with counts and the last arguments per caller. r: r0..r3, r4..r6, r9, ip,
++ * lr = r[9], then the caller's stack. Logging only. Block per kind = 256 words at rs_buf + 16 + (kind - 19) * 256. */
++IMG_FN static void dx4k_klog(cm_t *c, u32 kind, u32 *r)
++{
++    dx4k_t *x = (c && BTP(c)) ? (dx4k_t *)BTP(c)->dx4k_mem : 0;
++    volatile u32 *s = (x && BTP(c)->rs_buf) ? (volatile u32 *)BTP(c)->rs_buf : 0;
++    if (!x || !s || kind < 19u || kind > 28u) return;
++    if (s[0] != 0x39314C4Bu) {                     /* v45b: FW_ALLOC memory is not zeroed (v45 logged garbage) */
++        for (u32 i = 1u; i < 0x3000u; i++) s[i] = 0u;
++        s[0] = 0x39314C4Bu;
++    }
++    volatile u32 *b = s + 16u + (kind - 19u) * 256u;
++    u32 lr = r[9], dx = x->active ? 1u : 0u, k;
++    __atomic_fetch_add(&x->kl_n, 1u, __ATOMIC_RELAXED);
++    b[dx]++;
++    if (dx && x->m8_start) b[231]++;
++    else if (!dx && BTP(c)->rs_m8) b[230]++;
++    for (k = 0; k < 16u; k++) if (b[2u + k] == lr || b[2u + k] == 0u) break;
++    if (k < 16u) {
++        b[2u + k] = lr; b[18u + k]++;
++        for (u32 i = 0; i < 4u; i++) b[(dx ? 102u : 166u) + k * 4u + i] = r[i];
++    }
++    for (u32 i = 0; i < 10u; i++) b[(dx ? 44u : 34u) + i] = r[i];
++    if (dx) {
++        for (u32 j = 0; j < 3u; j++) {
++            u32 a = r[j == 2u ? 3u : j];
++            if (a >= RAM_LO && a < RAM_HI - 0x40u && !(a & 3u))
++                for (u32 i = 0; i < 16u; i++) b[54u + j * 16u + i] = *(volatile u32 *)(a + i * 4u);
++        }
++    }
++    s[0] = 0x39314C4Bu; s[1] = x->kl_n;
++    if (!BTP(c)->rs_t) { BTP(c)->rs_t = *(volatile u32 *)CM_MS_CLOCK | 1u; BTP(c)->rs_act = dx; }
++}
++#endif
++
++#ifdef DX4K_K19LOG
++/* v44 (E70): v43 found 0x10142A7C already patched by C125 (B.W -> veneer 0x105BA38C -> 0x12120CC0): it is the
++ * photo-aspect pre-hook kind 19 ("geometry config", aspect_fw.inc af_cfg). So the module already sees every call,
++ * with the arguments, BEFORE the original runs: log them (no code patch). r: r0..r3, r4..r6, r9, ip, lr (r[9]). */
++IMG_FN static void dx4k_k19(cm_t *c, u32 *r)
++{
++    dx4k_t *x = (c && BTP(c)) ? (dx4k_t *)BTP(c)->dx4k_mem : 0;
++    volatile u32 *s = (x && BTP(c)->rs_buf) ? (volatile u32 *)BTP(c)->rs_buf : 0;
++    if (!x || !s) return;
++    u32 n = __atomic_fetch_add(&x->k19_n, 1u, __ATOMIC_RELAXED);
++    u32 slot = n < 64u ? n : (x->active ? 64u : 65u);
++    volatile u32 *e = s + 16u + slot * 40u;       /* 66 x 40 words + 16 = 2656 <= 3072 (rs_buf 0xC000) */
++    u32 info = r[1], t = *(volatile u32 *)CM_MS_CLOCK;
++    e[0] = t; e[1] = r[9]; e[2] = r[0]; e[3] = r[1]; e[4] = r[2]; e[5] = x->active | n << 8; e[6] = r[6];
++    if (info >= RAM_LO && info < RAM_HI - 0x3000u) {
++        e[7] = *(volatile u8 *)(info + 0x200u) | (u32)*(volatile u8 *)(info + 0x221u) << 8 |
++               (u32)*(volatile u8 *)(info + 0x222u) << 16 | (u32)*(volatile u8 *)(info + 0x21Eu) << 24;
++        e[8] = *(volatile u32 *)(info + 0xFCu); e[9] = *(volatile u32 *)(info + 0x98u);
++        e[10] = *(volatile u32 *)info; e[11] = *(volatile u32 *)(info + 4u);
++        e[12] = *(volatile u8 *)(info + 0x2650u) | (u32)*(volatile u8 *)(info + 0x220u) << 8;
++        for (u32 i = 0; i < 24u; i++) e[16u + i] = *(volatile u32 *)(info + 0x200u + i * 4u);
++    }
++    s[0] = 0x38313947u; s[1] = n + 1u; if (x->active) s[2]++;
++    if (!BTP(c)->rs_t) { BTP(c)->rs_t = t | 1u; BTP(c)->rs_act = x->active; }
++}
++#endif
++
++#ifdef DX4K_A7HOOK
++#error "v43 A7HOOK retired (E70): 0x10142A7C is a C125 hook site (kind 19) and img_addr ran before c->image was set"
++#endif
++#ifdef DX4K_A7HOOK
++/* v43 (E69): code hook on 0x10142A7C (unhooked reader of the crop tables: area at ctx + 0x200, fills a temporary
++ * descriptor that 0x101441C6.. hands to the hardware after a cache clean). The code lives in DRAM (VA 0x10000000..
++ * 0x106FFFFF -> PA 0xCC4..., AP read-only), so with DACR = manager its first 8 bytes become `ldr.w pc, [pc]` + the
++ * address of a7c_wrap. a7c_orig replays the 3 displaced instructions and jumps to 0x10142A84. Observe only: the
++ * wrapper calls the original with the same arguments and logs arguments + the descriptor into rs_buf (RWS17).
++ * Lost at power-off. */
++#define A7_FN   0x10142A7Cu
++#define A7_W0   0x4FF8E92Du          /* push.w {r3-r11, lr} */
++#define A7_W1   0x46922700u          /* movs r7, #0 ; mov sl, r2 */
++#define A7_P0   0xF000F8DFu          /* ldr.w pc, [pc, #0] */
++
++__attribute__((section(".z5img.cm"), naked, used, noinline)) static u32 a7c_orig(u32 r0, u32 r1, u32 r2, u32 r3)
++{
++    __asm__ volatile ("push.w {r3-r11, lr}\n"
++                      "movs r7, #0\n"
++                      "mov sl, r2\n"
++                      "ldr.w pc, 1f\n"
++                      ".align 2\n"
++                      "1: .word 0x10142A85\n");
++}
++
++IMG_FN static void a7c_dsync(void)       /* every core that runs module code drops its copy of the patched lines */
++{
++    __asm__ volatile ("dsb sy\nmcr p15, 0, %0, c7, c6, 1\nmcr p15, 0, %1, c7, c6, 1\ndsb sy\nisb"
++                      :: "r"(A7_FN & ~31u), "r"((A7_FN + 4u) & ~31u) : "memory");
++}
++
++IMG_FN static u32 a7c_wrap(u32 r0, u32 r1, u32 r2, u32 r3)
++{
++    u32 lr = (u32)__builtin_return_address(0);
++    cm_t *c = cm_get();
++    dx4k_t *x = (c && BTP(c)) ? (dx4k_t *)BTP(c)->dx4k_mem : 0;
++    if (!x) return a7c_orig(r0, r1, r2, r3);       /* module state gone: just run the original (direct bl) */
++    u32 n = __atomic_fetch_add(&x->a7_n, 1u, __ATOMIC_RELAXED);
++    u32 t = *(volatile u32 *)CM_MS_CLOCK;
++    u32 a = 0u;
++    if (r1 >= RAM_LO && r1 < RAM_HI - 0x3000u)
++        a = *(volatile u8 *)(r1 + 0x200u) | (u32)*(volatile u8 *)r1 << 8 | (u32)*(volatile u8 *)(r1 + 0x2650u) << 16 |
++            (u32)*(volatile u8 *)(r1 + 0x221u) << 24;
++    u32 ret = a7c_orig(r0, r1, r2, r3);
++    volatile u32 *s = BTP(c)->rs_buf ? (volatile u32 *)BTP(c)->rs_buf : 0;
++    if (s) {
++        u32 slot = n < 64u ? n : (x->active ? 64u : 65u);    /* first 64 calls, then the last DX / last stock one */
++        volatile u32 *e = s + 16u + slot * 32u;
++        e[0] = t; e[1] = lr; e[2] = r0; e[3] = r1; e[4] = r2; e[5] = x->active | n << 8; e[6] = a; e[7] = ret;
++        if (r0 >= RAM_LO && r0 < RAM_HI - 0x60u)
++            for (u32 i = 0; i < 24u; i++) e[8u + i] = *(volatile u32 *)(r0 + i * 4u);
++        s[0] = 0x37315741u; s[1] = n + 1u; if (x->active) s[2]++;
++        if (!BTP(c)->rs_t) { BTP(c)->rs_t = t | 1u; BTP(c)->rs_act = x->active; }
++    }
++    return ret;
++}
++
++IMG_FN static void a7c_sync(dx4k_t *x)
++{
++    u32 mp;
++    __asm__ volatile ("mrc p15, 0, %0, c0, c0, 5" : "=r"(mp));
++    mp = 1u << (mp & 3u);
++    if (!(x->a7_cores & mp)) { a7c_dsync(); x->a7_cores |= mp; }
++}
++
++IMG_FN static void a7c_install(cm_t *c, dx4k_t *x)
++{
++    volatile u32 *f = (volatile u32 *)A7_FN;
++    u32 mp;
++    __asm__ volatile ("mrc p15, 0, %0, c0, c0, 5" : "=r"(mp));
++    mp = 1u << (mp & 3u);
++    if (x->a7_state == 1u) { a7c_sync(x); return; }
++    if (x->a7_state || !x->a7_wrap || !x->a7_orig || !BTP(c)->rs_buf) return;
++    x->a7_tries++;
++    x->a7_b0 = f[0]; x->a7_b1 = f[1];
++    if (x->a7_b0 != A7_W0 || x->a7_b1 != A7_W1) { x->a7_state = 2u; return; }    /* not the expected code: never touch */
++    {
++        u32 cpsr, dacr, par;
++        __asm__ volatile ("mrs %0, cpsr\ncpsid if\nmrc p15, 0, %1, c3, c0, 0" : "=r"(cpsr), "=r"(dacr) :: "memory");
++        __asm__ volatile ("mcr p15, 0, %1, c3, c0, 0\nisb\nmcr p15, 0, %2, c7, c8, 1\nisb\nmrc p15, 0, %0, c7, c4, 0"
++                          : "=&r"(par) : "r"(0xFFFFFFFFu), "r"(A7_FN) : "memory");
++        x->a7_par = par;
++        /* PA must be the DRAM copy (0xC0000000..0xCFFFFFFF), not the read-only image at 0x107.. */
++        if (!(par & 1u) && (par >> 28) == 0xCu) {
++            f[1] = x->a7_wrap;                               /* literal first: until word 0 changes it is never run */
++            __asm__ volatile ("dsb sy" ::: "memory");
++            f[0] = A7_P0;
++            __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\nmcr p15, 0, %1, c7, c10, 1\ndsb sy\n"
++                              "mcr p15, 0, %2, c7, c1, 0\nmcr p15, 0, %2, c7, c1, 6\ndsb sy\nisb"
++                              :: "r"(A7_FN & ~31u), "r"((A7_FN + 4u) & ~31u), "r"(0u) : "memory");
++        }
++        __asm__ volatile ("mcr p15, 0, %0, c3, c0, 0\nisb\nmsr cpsr_c, %1" :: "r"(dacr), "r"(cpsr) : "memory", "cc");
++        if ((par & 1u) || (par >> 28) != 0xCu) { x->a7_state = 3u; return; }
++    }
++    x->a7_state = (f[0] == A7_P0 && f[1] == x->a7_wrap) ? 1u : 4u;
++    x->a7_cores = mp;
++}
++#endif
++
++IMG_FN static void dx4k_watch(cm_t *c)
++{
++    dx4k_t *x = (c && BTP(c)) ? (dx4k_t *)BTP(c)->dx4k_mem : 0;
++#ifdef DX4K_RAMEARLY
++    if (x) dx4k_re(x);                               /* v39: before the phase check, from the first tick */
++#endif
++#if defined(DX4K_REGSNAP) && !defined(DX4K_A7HOOK) && !defined(DX4K_K19LOG) && !defined(DX4K_KLOG) && !defined(DX4K_EVLOG)
++    /* RWS12 (E57): 2 s into the first recording of the power-up (stock or DX), copy the image-pipeline register
++     * blocks the driver code 0x10123xxx-0x10128xxx uses: 0x20200000..0x20205FFF and 0x20380000..0x20385FFF. */
++    if (c && BTP(c) && BTP(c)->rs_buf && BTP(c)->rs_m8 && !BTP(c)->rs_t &&
++        (s32)(*(volatile u32 *)CM_MS_CLOCK - BTP(c)->rs_m8) >= 2000) {
++        volatile u32 *s = (volatile u32 *)BTP(c)->rs_buf;
++#ifdef RWS16
++        /* E67: RAM only (no device registers). Plan slots at 0xC2665AA4 (2 x {type, obj}), filled by 0x101441C6..:
++         * obj built by 0x10142A7C from the ctx (area at ctx+0x200), then [obj+4] -> {base, len} cache-cleaned for the hardware. */
++        for (u32 i = 0; i < 0x3000u; i++) s[i] = 0u;
++        for (u32 i = 0; i < 0x90u; i++) s[i] = *(volatile u32 *)(0xC2665A80u + i * 4u);
++        for (u32 k = 0; k < 2u; k++) {
++            volatile u32 *o = s + 0x100u + k * 0x800u;
++            u32 obj = *(volatile u32 *)(0xC2665AA8u + k * 8u);
++            o[0] = obj;
++            if (obj < 0xC0000000u || obj >= 0xD0000000u || (obj & 3u)) continue;
++            for (u32 i = 0; i < 0x40u; i++) o[0x10u + i] = *(volatile u32 *)(obj + i * 4u);
++            u32 dd = *(volatile u32 *)(obj + 4u);
++            o[1] = dd;
++            if (dd < 0xC0000000u || dd >= 0xD0000000u || (dd & 3u)) continue;
++            u32 a = *(volatile u32 *)dd, l = *(volatile u32 *)(dd + 4u);
++            o[2] = a; o[3] = l;
++            if (a < 0xC0000000u || a >= 0xD0000000u || (a & 3u)) continue;
++            for (u32 i = 0; i < 0x780u; i++) o[0x80u + i] = *(volatile u32 *)(a + i * 4u);
++        }
++#elif defined(RWS15)
++        for (u32 k = 0; k < 12u; k++) {
++            u32 pa = rs15_page(k);
++            for (u32 i = 0; i < 0x400u; i++) s[k * 0x400u + i] = *(volatile u32 *)(pa + i * 4u);
++        }
++#else
++        for (u32 i = 0; i < 0x1800u; i++) s[i] = *(volatile u32 *)(RS_SNAP_A + i * 4u);
++        for (u32 i = 0; i < RS_LEN_B; i++) s[0x1800u + i] = *(volatile u32 *)(RS_SNAP_B + i * 4u);
++#endif
++        BTP(c)->rs_act = x ? x->active : 0u;
++        BTP(c)->rs_t = *(volatile u32 *)CM_MS_CLOCK | 1u;
++    }
++#endif
++    if (!x || c->phase != PH_DONE) return;
++    u32 now = *(volatile u32 *)CM_MS_CLOCK;
++    if (x->active) x->seen_ms = now | 1u;
++#ifdef DX4K_EVLOG
++    if (!x->ticks) dx4k_ev(c, x, 0xF0u | x->active << 8 | x->armed << 9, c->phase, 0u);
++#endif
++    x->ticks++;
++#ifdef DX4K_A7HOOK
++    a7c_install(c, x);
++#endif
++#ifdef DX4K_REGW
++    dx4k_rw(x);
++#endif
++#ifdef DX4K_REGW2
++    dx4k_rw2(x);
++#endif
++#ifdef DX4K_BUFW
++    dx4k_bw(x);
++#endif
++#ifdef DX4K_PDAREA
++    dx4k_pd(x);
++#endif
++#ifdef DX4K_ROMTPL
++    if (x->tp_state == 2u) dx4k_tp_sync(x);
++#endif
++#ifdef DX4K_RELEASE
++    return;                     /* v37R: no automatic DIAG files while recording (manual "Guardar log" still works) */
++#endif
++    if (!x->seen_ms || (s32)(now - x->seen_ms) > 30000 || x->dumps >= 8u) return;
++    if (x->last_save && (s32)(now - x->last_save) < 5000) return;
++    x->last_save = now | 1u;
++    x->dumps++;
++    diag_save(c);
++}
++
++IMG_FN static void dx4k_snap(cm_t *c, u32 *w)
++{
++    dx4k_t *x = (c && BTP(c)) ? (dx4k_t *)BTP(c)->dx4k_mem : 0;
++    w[192] = 0x39584B44u;               /* 'DKX9' */
++    if (!x) return;
++    w[193] = x->active; w[194] = x->n60; w[195] = x->n61; w[196] = x->n62;
++    w[197] = x->n63; w[198] = x->n64; w[199] = x->n66; w[200] = x->n8; w[201] = x->n68; w[202] = x->m8_start; w[203] = x->dumps; w[204] = x->ticks; w[205] = x->seen_ms;
++    w[206] = x->n65; w[207] = x->n69; w[208] = x->n70;
++#ifdef DX4K_TG2250
++    {   /* v12: patch state and what the timing side holds now (words 209..217) */
++        u32 b = *(volatile u32 *)DX4K_BLOB_PTR;
++        u32 okb = b >= 0xC8000000u && b <= 0xC8F00000u && !(b & 0xFFFu);
++        w[209] = x->tg_state | x->tg_sets << 8 | x->tg_restores << 16 | x->tg_refused << 24;
++        w[210] = b;
++        w[211] = okb ? *(volatile u16 *)(b + DX4K_REC4K + 26u) | (u32)*(volatile u16 *)(b + DX4K_REC4K2 + 6u) << 16 : 0u;
++        w[212] = *(volatile u32 *)0xC2A14EE0u;          /* SoC sensor input rows (stock 4K 2116) */
++        w[213] = *(volatile u32 *)0xC18E6250u;          /* TG frame length in lines (4K24 2713, 4K30 2170) */
++        w[214] = *(volatile u32 *)0xC18E6338u;          /* sensor output window (4120 | 2116 << 16) */
++        w[215] = *(volatile u32 *)0xC2A14F2Cu;          /* hardware copy of the frame length - 1 */
++        w[216] = *(volatile u32 *)0xC18E6268u;          /* vertical blanking (VMAX - 1300 in stock 4K) */
++        w[217] = 0x32315654u;                           /* 'TV12' */
++#ifdef DX4K_SENWIN
++        if (okb) { volatile u8 *sw = (volatile u8 *)(b + DX4K_SENREC);
++                   w[218] = (sw[3] | (u32)sw[4] << 8) | (u32)(sw[5] | (u32)sw[6] << 8) << 16; }   /* v14: first | rows << 16 */
++        w[219] = 0x34315653u;                           /* 'SV14' */
++#ifdef DX4K_ONE2ONE
++        w[220] = x->o2o_state | x->o2o_sets << 8 | x->o2o_refused << 16;
++        w[221] = x->o2o_par;
++        w[222] = *(volatile u16 *)(DX4K_T_CROP + 20u) | (u32)*(volatile u16 *)(DX4K_T_CROP + 22u) << 16;
++        w[223] = 0x314F324Fu;                           /* 'O2O1' */
++#endif
++#ifdef DX4K_ROMTPL
++    if (x->tp_state == 2u) dx4k_tp_sync(x);
++    w[228] = x->tp_state | x->tp_sets << 8 | x->tp_refused << 16; w[229] = x->tp_par;
++    w[233] = x->tp_syncs; w[234] = x->tp_cores;
++    w[230] = *(volatile u16 *)DX4K_TPL8 | (u32)*(volatile u16 *)(DX4K_TPL8 + 4u) << 16;
++    w[231] = *(volatile u16 *)(DX4K_TPL4 + 368u) | (u32)*(volatile u16 *)(DX4K_TPL4 + 6u) << 16; w[232] = 0x32335054u;   /* 'TP32' */
++#endif
++#ifdef DX4K_REMAP
++    w[235] = x->rm_state | x->rm_sets << 8 | x->rm_err << 20; w[236] = x->rm_l1_old; w[237] = x->rm_l1_new; w[238] = x->rm_par;
++    w[239] = x->rm_page; w[240] = *(volatile u16 *)0x1167DD48u | (u32)*(volatile u16 *)0x1167DD4Cu << 16;
++    w[241] = *(volatile u16 *)0x1167DA50u | (u32)*(volatile u16 *)0x1167D8E6u << 16; w[242] = 0x34334D52u;   /* 'RM34' */
++    w[243] = *(volatile u32 *)(0x1164881Cu + 28u); w[244] = *(volatile u32 *)(0x11648744u + 28u); w[245] = *(volatile u32 *)(0x116487F8u + 28u);
++#endif
++#ifdef DX4K_RAMLV
++    w[246] = *(volatile u32 *)0xC18DE17Cu | *(volatile u32 *)0xC18DE180u << 16; w[247] = *(volatile u32 *)0xC18DE21Cu | *(volatile u32 *)0xC18DE220u << 16; w[248] = 0x35334C52u;   /* 'RL35' */
++#endif
++#ifdef DX4K_BUFW
++    w[249] = x->bw_sets | x->bw_seen << 24; w[250] = *(volatile u32 *)0xC236C12Cu; w[251] = *(volatile u32 *)0xC236BB58u; w[252] = x->bw_last; w[253] = 0x36335742u;   /* 'BW36' */
++#endif
++#ifdef DX4K_DESCDUMP
++    {   /* v40 (E55): descriptors built by 0x100C2556 (record of the 0xC18DE06C size table at +0x34..+0x50), base
++         * 0xC2A09A40 + 104 x channel (0..2), plus the record index byte of each channel (0x100C2A0A: [r8 + ch]). */
++        for (u32 ch = 0; ch < 3u; ch++)
++            for (u32 i = 0; i < 8u; i++) w[220u + ch * 8u + i] = *(volatile u32 *)(0xC2A09A40u + ch * 104u + 0x34u + i * 4u);
++        w[244] = *(volatile u32 *)0xC2A09A10u; w[245] = 0x30344444u;   /* 'DD40' */
++    }
++#endif
++#ifdef DX4K_RAMEARLY
++    w[254] = x->re_sets | x->re_first << 12; w[255] = *(volatile u32 *)0xC18DE21Cu | *(volatile u32 *)0xC18DE220u << 16;
++#endif
++#ifdef DX4K_A7HOOK
++    w[245] = x->a7_state | x->a7_tries << 8 | x->a7_cores << 24; w[246] = x->a7_par; w[247] = x->a7_b0; w[248] = x->a7_b1;
++    w[249] = x->a7_n; w[250] = *(volatile u32 *)A7_FN; w[251] = *(volatile u32 *)(A7_FN + 4u); w[252] = x->a7_wrap;
++    w[253] = 0x33344137u;   /* '7A43' */
++#endif
++#ifdef DX4K_AUTOARM
++    w[246] = x->aa_state | x->aa_fakes << 8 | x->armed << 24 | x->active << 28; w[247] = x->aa_t0; w[248] = x->aa_ms_m3;
++    w[249] = x->aa_ms_on; w[253] = 0x38344141u;   /* 'AA48' */
++#endif
++#ifdef DX4K_REALAREA
++    w[248] = x->ra_ctx; w[249] = x->ra_sets | x->ra_restores << 16; w[250] = x->ra_on | x->ra_bad << 8;
++    w[251] = x->ra_ms; w[252] = x->ra_ctx ? *(volatile u8 *)(x->ra_ctx + 0x4CCu) | (u32)*(volatile u8 *)x->ra_ctx << 8 : 0xFFFFu;
++    w[253] = 0x36344152u;   /* 'RA46' */
++#endif
++#ifdef DX4K_KLOG
++    w[249] = x->kl_n; w[253] = 0x35344C4Bu;   /* 'KL45' */
++#endif
++#ifdef DX4K_K19LOG
++    w[249] = x->k19_n; w[253] = 0x34343931u;   /* '19D4' */
++#endif
++#ifdef DX4K_REGW2
++    w[249] = x->r2_n[0]; w[250] = x->r2_n[1]; w[251] = x->r2_n[2]; w[252] = x->r2_last; w[253] = 0x32345752u;   /* 'RW42' */
++    w[246] = x->r2_v[0]; w[247] = x->r2_v[1]; w[248] = x->r2_v[2];
++#endif
++#ifdef DX4K_REGW
++    w[249] = x->rw_sets | x->rw_seen << 28; w[250] = *(volatile u32 *)0x20202048u; w[251] = *(volatile u32 *)0x20202848u; w[252] = x->rw_last; w[253] = 0x31345752u;   /* 'RW41' */
++#endif
++#ifdef DX4K_PDAREA
++    w[224] = x->pd_writes | x->pd_restores << 16; w[225] = x->pd_mask; w[226] = x->pd_seen;
++    w[227] = 0x38324450u;                               /* 'PD28' */
++#endif
++#endif
++    }
++#endif
++}
++#endif
+diff --git a/src/card_module/rws_probe.inc b/src/card_module/rws_probe.inc
+new file mode 100644
+--- /dev/null
++++ b/src/card_module/rws_probe.inc
+@@ -0,0 +1,606 @@
++#if defined(DX4K_REGSNAP) && defined(RWS15)
++/* E65: 12 pages (4 KiB) of the blocks used by 0x1027F..0x10287 (0x2014xxxx) and 0x1029B..0x1029D (0x2016xxxx) */
++IMG_FN static u32 rs15_page(u32 k)   /* arithmetic, no table (build.py rejects data reads outside the image) */
++{
++    if (k < 5u) return 0x20140000u + k * 0x1000u;
++    if (k < 9u) return 0x2014B000u + (k - 5u) * 0x1000u;
++    return 0x20160000u + (k - 9u) * 0x2000u;
++}
++#endif
++#ifdef DX4K_REGSNAP
++#ifdef RWS14   /* E62: ISP engine blocks used by 0x100C8..0x100CA (0x20060000..) and 0x10128..0x1012B (0x20068000..) */
++#define RS_SNAP_A 0x20060000u
++#define RS_SNAP_B 0x20068000u
++#define RS_LEN_B  0x1000u
++#elif defined(RWS13)   /* E60: the 0x2038 engine has a second instance at +0x40000 (index = ctx byte [r0+4] << 18, 0x1012444C) */
++#define RS_SNAP_A 0x20380000u
++#define RS_SNAP_B 0x203C0000u
++#else
++#define RS_SNAP_A 0x20200000u
++#define RS_SNAP_B 0x20380000u
++#endif
++#ifndef RS_LEN_B
++#define RS_LEN_B 0x1800u
++#endif
++#endif
++/* RWS (2026-12-19, -DRWS_PROBE, readout only): where does the firmware tell the sensor how many rows to read?
++ *
++ * Context: with 4K DX the hooks 61-68 change what the ISP expects (2234 / 2250 rows) but the sensor keeps sending
++ * the stock 2116 rows (v1-v9 hung; v10 with 2116 rows records). The sensor's own row window is programmed elsewhere.
++ * RWS1 (camera, DIAG07-10): the SPI chip at 0xC1807984 is the audio codec (blob header "AUDIO"); several RAM words
++ * change with the mode (0xC18E633A, 0xC289932C window 6040x4032 / 4120x2116 @ (960, 958) vs 6040x3400 @ (0, 316),
++ * 0xC236C12C); no clean 24p / 30p frame-length word in the searched ranges.
++ * RWS2 writes, after the C140 record was stored and verified (c->dg_path is that slot), into the same DIAG file,
++ * 512 bytes per call through the record's staging words (dg_buf + DG_SIZE + 0x10000, free again by then):
++ *   0x00200  header (64 words, written last)
++ *   0x00400  13 RAM pages of 4 KiB (list in rws_dump; header [48 + k] = page | pages, low bits 0 = not mapped)
++ *   0x0D400  one hash per KiB of 0xC1800000 .. 0xC3000000 (24576 words; 0 unmapped, 1 DIAG arena, else FNV-1a | 2)
++ *   0x25400  search hits up to the end of the file, 16 bytes each: address, then the aligned words at -4, 0, +4
++ * Search: every halfword at an even address in the scan range (4 KiB pages checked with ATS1CPR first, unmapped
++ * pages and the DIAG arena skipped) in one of the ranges of rws_range(); a page with more than RWS_PAGE_MAX hits is
++ * counted, not stored.
++ * Header words: [0] 'RWS1' [1] version (2) [2] ms start [3] ms end [4] status (0 ok, else write error) [6] scan low
++ * [7] scan high [8] pages scanned [9] pages skipped [10] hits stored [11] hits dropped [12] bytes written [13] dg_buf
++ * [14..21] hits per range [22] hashed KiB [23] file offset of the hashes [24..47] hits per MiB [48..60] pages
++ * [61] flood pages [62] hits in flood pages [63] tag 0x52575332.
++ * Nothing is written to the camera's RAM except the staging words; nothing in the firmware is changed.
++ * RWS3 (version 3) replaces the pages, hashes and search by: 0x400 block list (256 words, address | KiB), 0x800 the
++ * sensor SPI descriptor [0xC18E60EC] (16 words), 0xA00 / 0x1A00 its two buffers (4 KiB each), 0x2A00 the listed
++ * blocks in order. Header v3: [5] descriptor [19] length (u16 at +2) [20] / [21] buffers [22] blocks [23] offset of
++ * the first block.
++ * RWS4 (version 4): one 180 KiB chunk (record sequence & 7) of the sensor driver's table blob [0xC18E62FC] at 0x400.
++ * Header v4: [5] blob start [19] [0xC18E6300] [20] chunk [21] chunk source [22] sequence [9] pages not mapped.
++ * decode: decode_rws.py. camera_verified: RWS1-3 yes (2026-12-19), RWS4 no. */
++#define RWS_FN __attribute__((section(".z5img.cm"), noinline, used, optimize("no-tree-loop-distribute-patterns", \
++                              "no-jump-tables", "no-tree-switch-conversion")))
++#define RWS_MAGIC    0x31535752u      /* 'RWS1' */
++#define RWS_HDR_OFF  0x200u
++#define RWS_DATA_OFF 0x400u
++#define RWS_SCAN_LO  0xC1800000u
++#define RWS_SCAN_HI  0xC3000000u
++#define RWS4_CHUNK   0x2D000u     /* 8 x 180 KiB = 0x168000 */
++#define RWS_PAGE_MAX 48u           /* a 4 KiB page with more hits than this is image data: counted, not stored */
++
++/* v3: KiB blocks picked from RWS2 (DIAG11-15): hash pattern AABCD (same in both 4K24 saves, differs in 4K30, FHD,
++ * photo), AAABB, AAABC, plus whole pages around the sensor driver (0xC18E6000), its last SPI descriptor (0xC2378000),
++ * 0xC2A14000 / 0xC2A15000 and the SPI device queues (0xC1802000 .. 0xC1804FFF). Generated from sel3b.txt. */
++#ifdef RWS_OLD
++#define RWS3_LIST(X) \
++    X(0xC18E6000U, 4u) \
++    X(0xC2378000U, 4u) \
++    X(0xC2A14000U, 4u) \
++    X(0xC2A15000U, 4u) \
++    X(0xC1802000U, 4u) \
++    X(0xC1803000U, 4u) \
++    X(0xC1804000U, 4u) \
++    X(0xC1801000U, 1u) \
++    X(0xC1816800U, 1u) \
++    X(0xC1832400U, 1u) \
++    X(0xC18A4400U, 1u) \
++    X(0xC18A7000U, 1u) \
++    X(0xC18A9C00U, 1u) \
++    X(0xC18AE000U, 1u) \
++    X(0xC18AEC00U, 1u) \
++    X(0xC18B4400U, 1u) \
++    X(0xC18B6000U, 1u) \
++    X(0xC18B8800U, 1u) \
++    X(0xC18C4C00U, 1u) \
++    X(0xC18C8000U, 1u) \
++    X(0xC18EE000U, 1u) \
++    X(0xC18F0000U, 4u) \
++    X(0xC1D2AC00U, 1u) \
++    X(0xC1D2D000U, 1u) \
++    X(0xC1D60000U, 1u) \
++    X(0xC1D97400U, 1u) \
++    X(0xC1DCB400U, 1u) \
++    X(0xC1DCB800U, 1u) \
++    X(0xC1DCE400U, 1u) \
++    X(0xC1DEC000U, 1u) \
++    X(0xC1DEF000U, 1u) \
++    X(0xC1DF1C00U, 1u) \
++    X(0xC1DF2000U, 1u) \
++    X(0xC1DF4C00U, 1u) \
++    X(0xC1E1E400U, 1u) \
++    X(0xC1E27400U, 1u) \
++    X(0xC1E33000U, 1u) \
++    X(0xC1EC5000U, 1u) \
++    X(0xC1EC5400U, 1u) \
++    X(0xC1F5A000U, 1u) \
++    X(0xC1F9A400U, 2u) \
++    X(0xC1FA0400U, 1u) \
++    X(0xC1FA0C00U, 1u) \
++    X(0xC1FA1C00U, 1u) \
++    X(0xC1FA4400U, 7u) \
++    X(0xC1FE0800U, 1u) \
++    X(0xC1FFF800U, 1u) \
++    X(0xC2006C00U, 1u) \
++    X(0xC200C400U, 1u) \
++    X(0xC200CC00U, 1u) \
++    X(0xC2018000U, 1u) \
++    X(0xC2018800U, 1u) \
++    X(0xC201B000U, 1u) \
++    X(0xC201BC00U, 1u) \
++    X(0xC2071000U, 1u) \
++    X(0xC20C6800U, 1u) \
++    X(0xC210B800U, 1u) \
++    X(0xC2144000U, 1u) \
++    X(0xC2144400U, 1u) \
++    X(0xC2174400U, 1u) \
++    X(0xC2176C00U, 1u) \
++    X(0xC2177800U, 1u) \
++    X(0xC217C800U, 1u) \
++    X(0xC2180400U, 2u) \
++    X(0xC2182000U, 1u) \
++    X(0xC2183800U, 2u) \
++    X(0xC218A400U, 2u) \
++    X(0xC21BF400U, 1u) \
++    X(0xC21C0C00U, 1u) \
++    X(0xC21C1000U, 1u) \
++    X(0xC21C1800U, 1u) \
++    X(0xC21CC000U, 1u) \
++    X(0xC228A400U, 1u) \
++    X(0xC2354400U, 2u) \
++    X(0xC236C000U, 1u) \
++    X(0xC236E400U, 1u) \
++    X(0xC2372400U, 2u) \
++    X(0xC237B000U, 1u) \
++    X(0xC2380000U, 1u) \
++    X(0xC2380800U, 1u) \
++    X(0xC2389C00U, 1u) \
++    X(0xC238D400U, 1u) \
++    X(0xC238D800U, 1u) \
++    X(0xC239FC00U, 2u) \
++    X(0xC23A2000U, 1u) \
++    X(0xC23D4400U, 1u) \
++    X(0xC23E7400U, 1u) \
++    X(0xC23F2400U, 1u) \
++    X(0xC2405800U, 1u) \
++    X(0xC2418800U, 1u) \
++    X(0xC241F000U, 1u) \
++    X(0xC242C800U, 1u) \
++    X(0xC242F800U, 1u) \
++    X(0xC2433000U, 1u) \
++    X(0xC2433800U, 1u) \
++    X(0xC2434000U, 1u) \
++    X(0xC2437800U, 1u) \
++    X(0xC2439000U, 1u) \
++    X(0xC243B800U, 1u) \
++    X(0xC243F000U, 1u) \
++    X(0xC2440000U, 1u) \
++    X(0xC2449800U, 1u) \
++    X(0xC244A000U, 1u) \
++    X(0xC244A800U, 1u) \
++    X(0xC2467000U, 1u) \
++    X(0xC246A800U, 1u) \
++    X(0xC246B800U, 1u) \
++    X(0xC2478C00U, 1u) \
++    X(0xC247D400U, 1u) \
++    X(0xC2480C00U, 1u) \
++    X(0xC2485C00U, 1u) \
++    X(0xC24A1400U, 1u) \
++    X(0xC24A8400U, 1u) \
++    X(0xC24B4C00U, 1u) \
++    X(0xC24BEC00U, 1u) \
++    X(0xC24CBC00U, 1u) \
++    X(0xC24CEC00U, 1u) \
++    X(0xC24D3C00U, 1u) \
++    X(0xC24EAC00U, 1u) \
++    X(0xC24EDC00U, 1u) \
++    X(0xC24F3C00U, 1u) \
++    X(0xC24F7000U, 1u) \
++    X(0xC2503800U, 1u) \
++    X(0xC2504000U, 1u) \
++    X(0xC25C7000U, 6u) \
++    X(0xC25F7000U, 6u) \
++    X(0xC26D0400U, 1u) \
++    X(0xC26FE400U, 1u) \
++    X(0xC29D2400U, 1u) \
++    X(0xC2A1DC00U, 1u) \
++    X(0xC2AF3C00U, 1u) \
++    X(0xC2AF7C00U, 1u) \
++    X(0xC2B14800U, 1u) \
++    X(0xC2B3BC00U, 1u) \
++    X(0xC2B3CC00U, 1u) \
++    X(0xC2B5B000U, 1u) \
++    X(0xC2BC5400U, 1u) \
++    X(0xC2BD2C00U, 1u) \
++    X(0xC2BD4C00U, 1u) \
++    X(0xC2F56800U, 1u) \
++    X(0xC2F57C00U, 2u)
++
++#endif
++
++typedef struct {
++    u32 *f;           /* open file object (16 words) */
++    u32 *st;          /* 512-byte staging */
++    u32 n;            /* words in staging */
++    u32 pos;          /* file offset of the staging start */
++    u32 err;
++    u32 bytes;
++} rws_w_t;
++
++RWS_FN static u32 rws_par(u32 va)             /* B22's translation check: PAR after ATS1CPR, IRQ/FIQ masked */
++{
++    u32 saved, par, cpsr;
++    __asm__ volatile ("mrs %0, cpsr\ncpsid if" : "=r"(cpsr) :: "memory", "cc");
++    __asm__ volatile ("mrc p15, 0, %0, c7, c4, 0" : "=r"(saved));
++    __asm__ volatile ("mcr p15, 0, %0, c7, c8, 0" :: "r"(va) : "memory");
++    __asm__ volatile ("isb\nmrc p15, 0, %0, c7, c4, 0" : "=r"(par) :: "memory");
++    __asm__ volatile ("mcr p15, 0, %0, c7, c4, 0\nisb\nmsr cpsr_c, %1" :: "r"(saved), "r"(cpsr) : "memory", "cc");
++    return par;
++}
++
++RWS_FN static u32 rws_mapped(u32 va, u32 len)  /* every 4 KiB page of [va, va + len) translates */
++{
++    u32 a;
++    if (!len) return 0u;
++    for (a = va & ~0xFFFu; a < va + len; a += 0x1000u)
++        if (rws_par(a) & 1u) return 0u;
++    return 1u;
++}
++
++RWS_FN static void rws_flush(rws_w_t *w)
++{
++    u32 a, got = 0u;
++    if (w->err || !w->n) return;
++    while (w->n < 128u) w->st[w->n++] = 0u;
++    for (a = (u32)w->st & ~31u; a < (u32)w->st + 512u; a += 32u)
++        __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1" :: "r"(a) : "memory");
++    __asm__ volatile ("dsb sy" ::: "memory");
++    FW(write_fn, FW_WRITE)(w->f[2], w->st, 512u, &got);
++    if (got != 512u) { w->err = 0x10u; return; }
++    w->bytes += 512u; w->pos += 512u; w->n = 0u;
++}
++
++RWS_FN static u32 rws_room(rws_w_t *w, u32 words)   /* the words still fit before the end of the file */
++{
++    return !w->err && w->pos + (w->n + words) * 4u <= DG_SIZE;
++}
++
++RWS_FN static void rws_put(rws_w_t *w, u32 v)
++{
++    if (w->err) return;
++    w->st[w->n++] = v;
++    if (w->n == 128u) rws_flush(w);
++}
++
++#ifdef RWS_OLD   /* v1-v3 readers (rws_block, rws_hashes, rws_range, rws_scan, rws_kb), kept for reference */
++RWS_FN static void rws_block(rws_w_t *w, volatile u32 *h, u32 k, u32 src, u32 len)   /* len: whole 4 KiB pages */
++{
++    u32 i, ok = src && !(src & 0xFFFu) && src >= 0xC0000000u && src <= 0xCFFFFFFFu - len && rws_mapped(src, len);
++    h[48u + k] = src | (ok ? len >> 12 : 0u);
++    for (i = 0; i < len / 4u; i++) rws_put(w, ok ? ((const volatile u32 *)src)[i] : 0u);
++}
++
++/* v2: one FNV-1a hash per KiB of the scan range (0 = not mapped, 1 = DIAG arena), to find offline which KiB blocks
++ * change between modes and stay put between two saves of the same mode. */
++RWS_FN static void rws_hashes(rws_w_t *w, volatile u32 *h, u32 skip_lo, u32 skip_hi)
++{
++    u32 a, i, x;
++    h[23] = w->pos + w->n * 4u;
++    for (a = RWS_SCAN_LO; a < RWS_SCAN_HI; a += 0x400u) {
++        if (a + 0x400u > skip_lo && a < skip_hi) { rws_put(w, 1u); continue; }
++        if (rws_par(a) & 1u) { rws_put(w, 0u); continue; }
++        x = 2166136261u;
++        for (i = 0; i < 0x100u; i++) x = (x ^ ((const volatile u32 *)a)[i]) * 16777619u;
++        rws_put(w, x | 2u);
++        h[22]++;
++    }
++}
++
++RWS_FN static u32 rws_range(u32 v)           /* 0..7 = range, 8 = none */
++{
++    if (v < 1125u || v > 4035u) return 8u;
++    if (v <= 1145u) return 1u;                 /* FHD rows (1134) */
++    if (v >= 1335u && v <= 1350u) return 2u;   /* photo live-view rows (1342) */
++    if (v >= 2100u && v <= 2140u) return 0u;   /* 4K rows (2116) and a margin either way */
++    if (v >= 2220u && v <= 2260u) return 5u;   /* DX rows (2234 / 2250), 4K30 frame length near 2227 lines */
++    if (v >= 2770u && v <= 2800u) return 6u;   /* 4K24 frame length near 2784 lines (14.98 us each) */
++    if (v >= 3390u && v <= 3410u) return 3u;   /* FHD sensor rows (1134 x 3 = 3402) */
++    if (v >= 4020u) return 4u;                 /* photo live-view sensor rows (1342 x 3 = 4026, 4032) */
++    return 8u;
++}
++
++RWS_FN static void rws_scan(rws_w_t *w, volatile u32 *h, u32 skip_lo, u32 skip_hi)
++{
++    u32 page, a, r, n;
++    for (page = RWS_SCAN_LO; page < RWS_SCAN_HI; page += 0x1000u) {
++        if (page + 0x1000u > skip_lo && page < skip_hi) { h[9]++; continue; }
++        if (rws_par(page) & 1u) { h[9]++; continue; }
++        h[8]++;
++        for (a = page, n = 0u; a < page + 0x1000u; a += 2u) {   /* pass 1: count */
++            u32 v = *(const volatile u16 *)a;
++            if (v < 1125u || v > 4035u) continue;
++            r = rws_range(v);
++            if (r > 7u) continue;
++            h[14u + r]++;
++            h[24u + ((a - RWS_SCAN_LO) >> 20)]++;
++            n++;
++        }
++        if (!n) continue;
++        if (n > RWS_PAGE_MAX) { h[61]++; h[62] += n; continue; }   /* image-like data: not stored */
++        for (a = page; a < page + 0x1000u; a += 2u) {           /* pass 2: store */
++            u32 v = *(const volatile u16 *)a, al = a & ~3u;
++            if (v < 1125u || v > 4035u || rws_range(v) > 7u) continue;
++            if (!rws_room(w, 4u)) { h[11]++; continue; }
++            rws_put(w, a);
++            rws_put(w, al >= page + 4u ? *(const volatile u32 *)(al - 4u) : 0u);
++            rws_put(w, *(const volatile u32 *)al);
++            rws_put(w, al + 4u < page + 0x1000u ? *(const volatile u32 *)(al + 4u) : 0u);
++            h[10]++;
++        }
++    }
++}
++
++RWS_FN static void rws_kb(rws_w_t *w, u32 a, u32 k)   /* v3: k KiB from a; 0xDEADDEAD when not mapped */
++{
++    u32 i, ok = rws_mapped(a, k * 0x400u);
++    for (i = 0; i < k * 0x100u; i++) rws_put(w, ok ? ((const volatile u32 *)a)[i] : 0xDEADDEADu);
++}
++
++#endif
++
++#ifdef RWS5
++#ifdef RWS8
++/* v8 (2026-12-20, E44): the band starts at buffer row ~2107-2111 whatever the sensor start (v30), i.e. where the
++ * stock 4K crop 3744 x 2106 at (12, 5) ends. Single values of the stock crop / front end. k: 0 2106, 1 2105, 2 2111,
++ * 3 2110, 4 1053, 5 3744, 6 3743, 7 3756, 8 3768, 9 3767, 10 1884, 11 1872, 12 4232, 13 2107; else 99. */
++RWS_FN static u32 rws8_k(u32 v)
++{
++    if (v == 2106u) return 0u;
++    if (v == 2105u) return 1u;
++    if (v == 2111u) return 2u;
++    if (v == 2110u) return 3u;
++    if (v == 1053u) return 4u;
++    if (v == 3744u) return 5u;
++    if (v == 3743u) return 6u;
++    if (v == 3756u) return 7u;
++    if (v == 3768u) return 8u;
++    if (v == 3767u) return 9u;
++    if (v == 1884u) return 10u;
++    if (v == 1872u) return 11u;
++    if (v == 4232u) return 12u;
++    if (v == 2107u) return 13u;
++    return 99u;
++}
++#endif
++
++RWS_FN static u32 rws5_pat(u32 k)   /* (w << 16) | h; no tables (they would land outside the image section) */
++{
++    if (k == 0u) return 3768u << 16 | 2116u;
++    if (k == 1u) return 3744u << 16 | 2106u;
++    if (k == 2u) return 3748u << 16 | 2112u;
++    if (k == 3u) return 942u << 16 | 528u;
++    if (k == 4u) return 934u << 16 | 524u;
++    if (k == 5u) return 4120u << 16 | 2116u;
++    if (k == 6u) return 4040u << 16 | 2272u;
++    if (k == 7u) return 4030u << 16 | 2266u;
++    if (k == 8u) return 1010u << 16 | 568u;
++    if (k == 9u) return 984u << 16 | 552u;
++    return 3936u << 16 | 2214u;
++}
++#endif
++/* After diag_save stored the C140 record in c->dg_path (c->dg_res == 0). */
++#ifdef RWS9
++/* v9 (2026-12-20, E48): the MMU first-level table (TTBR0 0xC2A54000, 16 KiB: which 1 MiB sections are device
++ * memory = where the image hardware registers are) and the time-stamped log 0xC2BC0000..0xC2BCC000 that recorded
++ * 3768 x 2116 / 2106 at the recording start (RWS8). Read-only, RAM only. */
++#ifdef RWS11
++/* v11 (2026-12-20, E56): RWS8 saw position tables in RAM: 0xC18D6F72.. rows 2103..2111 with fractions (u16 frac,
++ * u16 row) and 0xC18D9406.. columns 3743..3771: coordinate maps built for the stock 4K geometry (lateral CA
++ * correction?). Dump 0xC18D4000..0xC18DBFFF (32 KiB), stock 4K save vs DX save after recording. */
++RWS_FN static u32 rws9_addr(u32 k)
++{
++    return k == 0u ? 0xC18D4000u : 0u;
++}
++RWS_FN static u32 rws9_len(u32 k)
++{
++    return k == 0u ? 0x8000u : 0u;
++}
++#elif defined(RWS10)
++/* v10 (2026-12-20, E50): 0xC2350000..0xC237FFFF (192 KiB): buffer descriptor 0xC236C128 {0x82B00000 / 0x841E9000,
++ * width 3768 (stock) next to height 2272 (DX)}, 0xC236BBB0 (4040 x 2272 u16, 2020 / 1136), LV structs 0xC2352ACC,
++ * front-end lists 0xC2375370 / 0xC2376B2C. Stock save (boot in 4K24) vs DX save after recording. */
++RWS_FN static u32 rws9_addr(u32 k)
++{
++    return k == 0u ? 0xC2350000u : 0u;
++}
++RWS_FN static u32 rws9_len(u32 k)
++{
++    return k == 0u ? 0x30000u : 0u;
++}
++#else
++RWS_FN static u32 rws9_addr(u32 k)
++{
++    if (k == 0u) return 0xC2A54000u;
++    if (k == 1u) return 0xC2BC0000u;
++    if (k == 2u) return 0xC2BC4000u;
++    if (k == 3u) return 0xC2BC8000u;
++    return 0u;
++}
++RWS_FN static u32 rws9_len(u32 k)
++{
++    return k < 4u ? 0x4000u : 0u;
++}
++#endif
++#endif
++
++#ifdef RWS7
++RWS_FN static u32 rws7_addr(u32 k)
++{
++    if (k == 0u) return 0xC2172000u;
++    if (k == 1u) return 0xC259F000u;
++    if (k == 2u) return 0xC2665000u;
++    if (k == 3u) return 0xC1884000u;
++    if (k == 4u) return 0xC18E6000u;
++    if (k == 5u) return 0xC2382000u;
++    if (k == 6u) return 0xC2A14000u;
++    return 0xC18DE000u;
++}
++#endif
++
++RWS_FN static void rws_dump(cm_t *c)
++{
++    u32 f[16], pos = 0u, i;
++    u32 *st = (u32 *)(c->dg_buf + DG_SIZE + 0x10000u);
++    u32 hdr[64];
++    volatile u32 *h = hdr;
++    rws_w_t w;
++    if (!c->dg_buf) return;
++    for (i = 0; i < 64u; i++) hdr[i] = 0u;
++    h[0] = RWS_MAGIC; h[1] = 4u; h[2] = *(volatile u32 *)CM_MS_CLOCK; h[6] = RWS_SCAN_LO; h[7] = RWS_SCAN_HI;
++    h[13] = c->dg_buf; h[63] = 0x52575334u;
++    zero_words(f, 16u);
++    FW(bind_fn, FW_BIND)(f, c->dg_path);
++    if ((u32)FW(open_fn, FW_OPEN)(f, FS_WRITE_EXISTING, 0) != FS_OPEN_OK) return;
++    w.f = f; w.st = st; w.n = 0u; w.pos = RWS_DATA_OFF; w.err = 0u; w.bytes = 0u;
++    if (FW(seek_fn, FW_SEEK)(f[2], RWS_DATA_OFF, 0u, &pos) != 1 || pos != RWS_DATA_OFF) {
++        FW(close_fn, FW_CLOSE)(f);
++        return;
++    }
++#if defined(RWS7) || defined(RWS9)
++    {   /* v7 (2026-12-20): full dumps of the areas RWS6 flagged (stock vs DX). Header [24 + 2k] = address, [25 + 2k] =
++         * bytes (0 = not mapped -> 0xDEADDEAD words); blocks are written back to back from 0x400. */
++        /* No initialised array here: on the camera its copy source read as zeros (seq 230/236/240 dumped nothing). */
++        u32 k, a;
++#ifdef RWS12
++#if defined(DX4K_EVLOG)
++        h[1] = 20u; h[23] = RWS_DATA_OFF;
++#elif defined(DX4K_KLOG)
++        h[1] = 19u; h[23] = RWS_DATA_OFF;
++#elif defined(DX4K_K19LOG)
++        h[1] = 18u; h[23] = RWS_DATA_OFF;
++#elif defined(DX4K_A7HOOK)
++        h[1] = 17u; h[23] = RWS_DATA_OFF;
++#elif defined(RWS16)
++        h[1] = 16u; h[23] = RWS_DATA_OFF;
++#elif defined(RWS15)
++        h[1] = 15u; h[23] = RWS_DATA_OFF;
++#elif defined(RWS14)
++        h[1] = 14u; h[23] = RWS_DATA_OFF;
++#elif defined(RWS13)
++        h[1] = 13u; h[23] = RWS_DATA_OFF;
++#else
++        h[1] = 12u; h[23] = RWS_DATA_OFF;
++#endif
++        {
++            bt_t *bt = BTP(c);
++            u32 ok = bt && bt->rs_buf && bt->rs_t;
++            h[24] = RS_SNAP_A; h[25] = ok ? 0x6000u : 0u; h[26] = RS_SNAP_B; h[27] = ok ? RS_LEN_B * 4u : 0u;
++#ifdef RWS15
++            for (k = 0u; k < 12u; k++) h[43u + k] = rs15_page(k);
++#endif
++            h[40] = ok ? bt->rs_t : 0u; h[41] = ok ? bt->rs_m8 : 0u; h[42] = ok ? bt->rs_act : 0u;
++            for (k = 0u; ok && k < 0x3000u; k++) rws_put(&w, ((volatile u32 *)bt->rs_buf)[k]);
++        }
++        if (0) {
++            u32 ba = 0u, bl = 0u; (void)ba; (void)bl;
++#elif defined(RWS9)
++        h[1] = 9u; h[23] = RWS_DATA_OFF;
++        for (k = 0u; k < 8u; k++) {
++            u32 ba = rws9_addr(k), bl = rws9_len(k);
++#else
++        h[1] = 7u; h[23] = RWS_DATA_OFF;
++        for (k = 0u; k < 8u; k++) {
++            u32 ba = rws7_addr(k), bl = k == 0u ? 0x8000u : 0x1000u;
++#endif
++            u32 ok = rws_mapped(ba, bl);
++            h[24u + 2u * k] = ba; h[25u + 2u * k] = ok ? bl : 0u;
++            for (a = 0u; a < bl; a += 4u) rws_put(&w, ok ? *(const volatile u32 *)(ba + a) : 0xDEADDEADu);
++        }
++    }
++#elif defined(RWS5)
++    {   /* v5 (2026-12-20): with 4K DX active (v24a geometry), find RAM structures that still hold the STOCK 4K
++         * sizes (front-end 3768 x 2116, output 3744 x 2106, read 3748 x 2112, LV 942 x 528 / 934 x 524, sensor line
++         * 4120 x 2116) or already ours (4040 x 2272, 4030 x 2266, 1010 x 568, 984 x 552, 3936 x 2214). Forms: two
++         * u16 (w, h) or (h, w) at an even address, or two u32 at an aligned address. Hit = 10 words: address,
++         * pattern | form << 8, then the 8 aligned words from (a & ~3) - 8. A page with more than RWS_PAGE_MAX hits is
++         * counted (h[61], h[62]), not stored. Header v5: [8] pages scanned [9] skipped [10] hits [11] dropped
++         * [14..29] hits per pattern [5] DX active flag from the caller (0 here). */
++        u32 page, a, k, n, pass;
++        u32 skip_lo = c->dg_buf & ~0xFFFu, skip_hi = c->dg_buf + DG_SIZE + 0x20000u;
++#ifdef RWS8
++        h[1] = 8u; h[23] = RWS_DATA_OFF;
++#elif defined(RWS6)
++        h[1] = 6u; h[23] = RWS_DATA_OFF;
++#else
++        h[1] = 5u; h[23] = RWS_DATA_OFF;
++#endif
++        for (page = RWS_SCAN_LO; page < RWS_SCAN_HI; page += 0x1000u) {
++            if (page + 0x1000u > skip_lo && page < skip_hi) { h[9]++; continue; }
++            if (rws_par(page) & 1u) { h[9]++; continue; }
++            h[8]++;
++            for (pass = 0u, n = 0u; pass < 2u; pass++) {
++                if (pass == 1u && (!n || n > RWS_PAGE_MAX)) { if (n > RWS_PAGE_MAX) { h[61]++; h[62] += n; } break; }
++                for (a = page; a + 8u <= page + 0x1000u; a += 2u) {
++                    u32 v0 = *(const volatile u16 *)a, v1 = *(const volatile u16 *)(a + 2u), form = 9u;
++#ifdef RWS6
++                    /* v6: single values. k 0 = 2116 (stock 4K rows), 1 = 2115, 2 = 2112, 3 = 1058 (2116 / 2), 4 = 2272
++                     * (our rows), 5 = 2271, 6 = 1136. Form 0 = u16 at an even address with a zero or small neighbour
++                     * (u16 w/ next <= 0xFF or a u32 with high half 0). Image-like pages are dropped by the flood rule. */
++                    (void)v1;
++#ifdef RWS8
++                    k = rws8_k(v0);
++                    if (k > 15u) continue;
++#else
++                    if (v0 != 2116u && v0 != 2115u && v0 != 2112u && v0 != 1058u && v0 != 2272u && v0 != 2271u && v0 != 1136u) continue;
++                    k = v0 == 2116u ? 0u : v0 == 2115u ? 1u : v0 == 2112u ? 2u : v0 == 1058u ? 3u : v0 == 2272u ? 4u : v0 == 2271u ? 5u : 6u;
++#endif
++                    form = (!(a & 3u) && v1 == 0u) ? 2u : 0u;
++                    if (0) {
++#else
++                    if (v0 < 524u || v0 > 4120u || (v0 > 1010u && v0 < 2106u) || (v0 > 2272u && v0 < 3744u)) continue;
++#endif
++                    for (k = 0u; k < 11u; k++) {
++                        u32 pk = rws5_pat(k), pwk = pk >> 16, phk = pk & 0xFFFFu;
++                        if (v0 == pwk && v1 == phk) { form = 0u; break; }
++                        if (v0 == phk && v1 == pwk) { form = 1u; break; }
++                        if (!(a & 3u) && v0 == pwk && v1 == 0u && *(const volatile u32 *)(a + 4u) == phk) { form = 2u; break; }
++                    }
++#ifdef RWS6
++                    }
++#endif
++                    if (form == 9u) continue;
++                    if (pass == 0u) { n++; continue; }
++                    h[14u + k]++;
++                    if (!rws_room(&w, 10u)) { h[11]++; continue; }
++                    {
++                        u32 al = (a & ~3u), j;
++                        rws_put(&w, a); rws_put(&w, k | form << 8);
++                        for (j = 0u; j < 8u; j++) {
++                            u32 q = al - 8u + j * 4u;
++                            rws_put(&w, (q >= page && q + 4u <= page + 0x1000u) ? *(const volatile u32 *)q : 0xDEADDEADu);
++                        }
++                    }
++                    h[10]++;
++                }
++            }
++        }
++    }
++#else
++    {   /* v4: one 180 KiB chunk of the sensor driver's table blob per save. [0xC18E62E4 + 0x18] = blob start
++         * (camera RWS3: 0xC8500000), [+ 0x1C] = 0xC8668000; mode records at blob + 0xB100 + n * 0x250 (0x1013CC80).
++         * Chunk = record sequence & 7, so eight saves in a row cover 8 x 0x2D000 = 0x168000 bytes. */
++        u32 seq = st[DG_SEQ_OFF / 4u], k = seq & 7u, base = 0u, end = 0u, a, src;
++        if (rws_mapped(0xC18E62FCu, 8u)) { base = *(const volatile u32 *)0xC18E62FCu; end = *(const volatile u32 *)0xC18E6300u; }
++        if (base & 0xFFFu || base < RAM_LO || base > 0xCF000000u) base = 0u;
++        src = base ? base + k * RWS4_CHUNK : 0u;
++        h[5] = base; h[19] = end; h[20] = k; h[21] = src; h[22] = seq; h[23] = RWS_DATA_OFF;
++        for (a = 0u; a < RWS4_CHUNK; a += 0x1000u) {
++            u32 ok = src && rws_mapped(src + a, 0x1000u);
++            for (i = 0; i < 0x400u; i++) rws_put(&w, ok ? ((const volatile u32 *)(src + a))[i] : 0xDEADDEADu);
++            if (!ok) h[9]++;
++        }
++    }
++#endif
++    rws_flush(&w);
++    h[3] = *(volatile u32 *)CM_MS_CLOCK; h[4] = w.err; h[12] = w.bytes;
++    if (!w.err) {   /* header last, through the same staging words */
++        if (FW(seek_fn, FW_SEEK)(f[2], RWS_HDR_OFF, 0u, &pos) == 1 && pos == RWS_HDR_OFF) {
++            for (i = 0; i < 64u; i++) st[i] = hdr[i];
++            w.n = 64u; w.pos = RWS_HDR_OFF;
++            rws_flush(&w);
++        }
++    }
++    FW(close_fn, FW_CLOSE)(f);
++}

@@ -1,0 +1,5 @@
+*.BIN
+!bin/Z5APP.BIN
+*.MP4
+DIAG*
+build/
