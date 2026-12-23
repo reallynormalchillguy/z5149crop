@@ -1,6 +1,8 @@
 # How Z5 4K DX works
 
-Notes from the reverse-engineering work behind this module, for anyone who wants to continue it. Addresses are for the Z5 group-108 MAIN (base `0x10020000`) as patched by the WonderLantern firmware.
+Notes from the reverse-engineering work behind this module, for anyone who wants to continue it. Addresses are for the Z5 group-108 MAIN (base `0x10020000`) as patched by the WonderLantern **C125** firmware (C140 release).
+
+> **D39 / firmware D34:** the hook at `0x101460F2` is **kind 72** there, not kind 70, and D34 adds kinds 72-90, which the C140 module does not know. WonderLantern D39 also uses the 4K hooks (kinds 60-69) for its 3:2 open gate video. The patch does not apply to the D39 source as it is; a port has to account for all of this.
 
 ## Starting point
 
@@ -26,8 +28,20 @@ Modes: 4 = movie live view, 8 = recording, 3 = photo live view (also used while 
 1. **The camera's real context keeps area 7.** Writing area 5 or 0 into it, at a mode change or at the start of a recording, makes the live-view manager leave the movie pipeline, or stalls the recording.
 2. The crop hooks **69/70 get a copy of the context**: area 0 for the full-size (recording) group, which gives a 4030 × 2266 crop and 1.49×; area 5 for the live-view group (984 × 552).
 3. **Front end, capture and buffer plan** (61–66, 68) are rewritten for a 4040-pixel line at x 40 and 2272 rows. The output crop is 4030 × 2266, and the scaler brings it down to 3840 × 2160.
-4. **Sensor:** the timing-mode table in the sensor driver blob is set to 2250+ rows, and the sensor window command goes from 984 / 2116 to **768 / 2272**. Readout starts that differ from 984 by a multiple of 72 rows (912, 840, 768) give a clean picture; other values give stripes across the whole frame. Starting at 768 also pushes a sensor-side artifact (anchored near sensor row 3100) out of the frame.
+4. **Sensor:** the timing-mode table in the sensor driver blob is set to 2272 rows, and the sensor window command goes from 984 / 2116 to **768 / 2272** (addresses in [Sensor tables](#sensor-tables)). Readout starts that differ from 984 by a multiple of 72 rows (912, 840, 768) give a clean picture; other values give stripes across the whole frame. Starting at 768 also pushes a sensor-side artifact (anchored near sensor row 3100) out of the frame.
 5. Everything is undone when you leave 4K 24p.
+
+### Sensor tables
+
+These tables are in RAM. `blob` is the address stored at `0xC18E62FC` (`0xC8500000` on the test camera).
+
+| Location | Contents | Stock | DX |
+|---|---|---|---|
+| `blob + 0x1030` | 4K mode record, u16 fields. [9] to [12] are 4168, 4120, 48, 12; **[13] is the row count** | 2116 | 2272 |
+| `blob + 0x43DC` | second 4K entry, u16 fields: 48, 12, 4120, **rows**, 600 | 2116 | 2272 |
+| `blob + 0xBA03A` | sensor window command, 8 bytes: `81 00 11`, **first row** (u16), **row count** (u16), `0A` | 984 / 2116 | 768 / 2272 |
+
+All values are little-endian. After each write the module cleans the data cache for that address. Before writing, it checks the neighbouring fields against the values above. If anything differs, it writes nothing and the camera stays on the stock 4K crop.
 
 ## Switching on safely
 
@@ -50,3 +64,16 @@ Ruled out, with a test each:
 Open hypotheses: an image-processing block that has not been read, or another processor reading the ROM tables with the area 7 the main CPU still reports.
 
 **Warning:** reading unknown register blocks while recording (`0x2014xxxx`, `0x2016xxxx`) made the camera lose the recording. Only read memory or registers you already know are safe.
+
+## Reading the source
+
+Most of the patch is research code from earlier test builds. With the release flags in [BUILD.md](BUILD.md), only about 400 of the 1,548 lines in `dxprobe.inc` are compiled, and `rws_probe.inc` is not compiled at all. Start here:
+
+| Function (`src/card_module/dxprobe.inc`) | What it does |
+|---|---|
+| `dx4k_apply` | The main logic: one `case` per hook kind (60-70), including `DX4K_ARM` and `DX4K_AUTOARM` in `case 60`. |
+| `dx4k_tg` | Checks, writes and restores the sensor tables. |
+| `dx4k_init` | Prepares the module's own copies of the front-end records. |
+| `dx4k_badge` | Draws the DX icon. |
+
+`vui_entry` in `vui_card.inc` calls `dx4k_apply`. The comments mark test builds as `v1` to `v48`, and tests and camera logs as `E..` and `RWS..`. Those logs, and the `decode_dxp.py` tool the comments mention, are not in this repository. The header comment of `dxprobe.inc` ("read-only recorder", `camera_verified: false`) describes the first probe version, not the v48 release.

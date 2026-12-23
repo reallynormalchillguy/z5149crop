@@ -4,6 +4,9 @@ An experimental extension of the [WonderLantern Z5](https://github.com/WonderLan
 
 > **Experimental. Use at your own risk.** This runs unofficial code on your camera. It only changes memory while the camera is on (nothing is written to the camera's firmware), and in all testing the worst outcome was a frozen camera, fixed by removing the battery. Still, there is no warranty of any kind. This project is not affiliated with Nikon or with the WonderLantern authors.
 
+> [!WARNING]
+> **Only for WonderLantern C140 (firmware C125). Do not use this module with D39 (firmware D34).** The newer D39 firmware calls the card module differently, so this module does not match it and has not been tested with it. Check what is on your camera before you install: see [Requirements](#requirements).
+
 > [!IMPORTANT]
 > **Turn off the lens corrections before recording.** In the video shooting menu, set **Diffraction compensation**, **Vignette control** and **Auto distortion control** to **OFF**. Every test was done this way. With them on, the residual band gets stronger and the corrections may not line up with the wider DX crop. Details: [Recommended camera settings](#recommended-camera-settings).
 
@@ -35,7 +38,15 @@ All this testing was done on **one camera**: the author's. It should behave the 
 
 ## Requirements
 
-- A **Nikon Z5** already running the **WonderLantern Z5 firmware** that the C140 card module expects. Follow the WonderLantern instructions to get there. This project does not modify or distribute firmware.
+- A **Nikon Z5** already running the **WonderLantern C140 release**: firmware **C125** with the C140 card module. This project does not modify or distribute firmware.
+  - Use the [C140 release](https://github.com/WonderLantern/wonder-lantern-z5/releases/tag/c140-20261218) and its instructions, not the newest WonderLantern release.
+  - The `EG165050.BIN` that its installer generates must have this SHA-256: `a425a4f3e9ae38252a1f13819cbe982898a6b9c3e5f05572210740c18606743e`.
+
+  | WonderLantern release | Firmware | This module (v48) |
+  |---|---|---|
+  | C140 (`c140-20261217`, `c140-20261218`) | C125 | Supported |
+  | D39 (`d39-20261223`) | D34 | **Not supported, do not install** |
+  | Any other | - | Not tested |
 - A fast SD card (V30 or better) for 4K.
 
 ## Install
